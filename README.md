@@ -1,6 +1,6 @@
 # callwatch
 
-启动一个 Python 程序，记录真正执行到的调用栈。默认只记录用户代码（不在标准库、`site-packages` 或 callwatch 自身）；`--allowed-dirs` 只记录指定目录下的函数调用；`--all` 记录每一次 Python 调用。三个过滤器（python / c_portable / c_native）共用同一个回调，负责判断“这个栈见过没有”；回调只在新栈出现时构造并记录一次。
+启动一个 Python 程序，记录真正执行到的调用栈。默认只记录用户代码（不在标准库、`site-packages` 或 callwatch 自身），并跳过 user-code 帧超过 32 的栈；`--allowed-dirs` 只记录指定目录下的函数调用；`--all` 记录每一次 Python 调用。三个过滤器（python / c_portable / c_native）共用同一个回调，负责判断“这个栈见过没有”；回调只在新栈出现时构造并记录一次。
 
 ## 用法
 
@@ -48,10 +48,10 @@ python3 -m callwatch --all --filter=c_native demo/app.py
 
 | filter | 机制 | 兼容性 | 全量 40 万次调用 |
 | --- | --- | --- | --- |
-| 裸跑（对照） | 不加 callwatch | — | 0.03–0.05s |
-| `c_native` | `sys.monitoring` + 内部 `_PyInterpreterFrame`，无帧对象物化 | 目前只支持 CPython 3.12；每个小版本单独适配 | 0.05–0.07s |
-| `c_portable` | `sys.monitoring`（3.12+）或 `PyEval_SetProfile`（更早版本），只用公开 C API | 有编译器即可在各版本构建 | 0.06–0.08s |
-| `python` | 纯 Python `sys.setprofile` | 所有版本，无需构建 | 1.1–1.2s |
+| 裸跑（对照） | 不加 callwatch | — | 0.033–0.038s |
+| `c_native` | `sys.monitoring` + 内部 `_PyInterpreterFrame`，无帧对象物化 | 目前只支持 CPython 3.12；每个小版本单独适配 | 0.052–0.057s |
+| `c_portable` | `sys.monitoring`（3.12+）或 `PyEval_SetProfile`（更早版本），只用公开 C API | 有编译器即可在各版本构建 | 0.057–0.060s |
+| `python` | 纯 Python `sys.setprofile` | 所有版本，无需构建 | 0.737–0.756s |
 
 同一台机器、CPython 3.12、20 万次循环（约 40 万次调用）、进程级计时（含解释器启动）。
 
@@ -251,7 +251,7 @@ callwatch: 4 unique stack(s), 4 hit(s), 15 traced call(s)
 | `calls` | integer，≥ 0 | 跟踪到的调用次数；有范围过滤时包含没有命中的调用 |
 | `hits` | integer，≥ 0 | 命中的调用总数 |
 | `unique` | integer，≥ 0 | `hits` 数组的长度（默认是不同栈的数量，`--no-dedupe` 时是命中记录数） |
-| `suppressed` | integer，≥ 0 | 被 `--max-hits` 截掉、没有写进 `hits` 数组的记录数 |
+| `suppressed` | integer，≥ 0 | 被 `--max-hits` 截掉的栈数；C 过滤器按 C 侧 key 计 |
 
 `hits[]`：
 
@@ -303,7 +303,7 @@ python3 -m callwatch --allowed-dirs=/repo/a:/repo/b script.py
 | `-f, --format text\|oneline\|json` | 输出格式，默认 `text` |
 | `-s, --source` | 每个帧下面附一行源码 |
 | `--no-dedupe` | 每次命中都打印，不合并相同的栈 |
-| `--max-hits N` | 记录到 N 个不同的栈后不再新增，0 表示不限 |
+| `--max-hits N` | 最多记录 N 个不同的栈，0 表示不限；C 过滤器按 C 侧 key 计，展示的栈可能更少 |
 | `--max-user-code-stack-length N` | user-code 帧数超过 N 时整条不记录，-1 表示不限，默认 32 |
 | `--keep-bootstrap` | 保留 runpy、importlib 的帧 |
 | `--filter auto\|python\|c_portable\|c_native` | 选择过滤器，默认 `auto` |
@@ -320,6 +320,8 @@ python3 -m callwatch --allowed-dirs=/repo/a:/repo/b script.py
 默认按调用栈的 `(文件, 行号, 函数)` 序列去重，同一个栈再次出现只把次数加一，结束时按次数排序列出。
 
 C 过滤器在 C 里按 64 位栈哈希去重，结束时会再按显示序列合并一次；命中次数在 C 表里累加，`--max-hits` 截掉的栈记在 `suppressed` 里。
+
+`--max-hits` 在 C 过滤器下按 C 侧栈 key 计数；这些 key 里有一部分会在 Python 侧被过滤掉，所以最终展示的栈数可能少于 N，`suppressed` 也按 C 侧 key 计。
 
 计算这个栈哈希时，每一帧先取一个值：user-code 帧取代码对象与字节码偏移的哈希，其他帧取 0；再按 `seed ^= hash_value(v) + 0x9e3779b9 + (seed << 6) + (seed >> 2)` 逐帧累计。注意 `hash_combine(seed, 0)` 不是恒等，所以非 user-code 帧的**数量和位置**仍会影响栈 key，被忽略的是它们的代码身份。`--all` 时所有帧都按 user-code 参与。python 过滤器用零槽位做同样的区分。
 
