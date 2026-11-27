@@ -262,6 +262,54 @@ class TextOutputTest(unittest.TestCase):
         self.assertIn("in Service.validate", proc.stdout)
 
 
+class OutputFileTest(unittest.TestCase):
+    def test_json_output_to_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "report.json")
+            proc = run(
+                [
+                    "-f",
+                    "json",
+                    "--output=" + path,
+                    "--allowed-dirs=" + DEMO,
+                    "demo/argv.py",
+                    "a",
+                    "b",
+                ]
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("'a', 'b'", proc.stdout)
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            self.assertEqual(data["format"], "callwatch/1")
+            self.assertEqual(data["scope"], "allowed-dirs")
+
+    def test_text_output_to_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "report.txt")
+            proc = run(
+                [
+                    "-o",
+                    path,
+                    "--allowed-dirs=" + DEMO,
+                    "demo/argv.py",
+                ]
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("demo/argv.py", proc.stdout)
+            with open(path, encoding="utf-8") as handle:
+                report = handle.read()
+            self.assertIn("callwatch: filter=", report)
+            self.assertIn("watching calls under", report)
+
+    def test_cannot_open_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "missing", "report.txt")
+            proc = run(["-o", path, "demo/app.py"])
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("cannot open output file", proc.stderr)
+
+
 class JsonOutputTest(unittest.TestCase):
     def test_allowed_dirs_and_hits(self):
         data = run_json(["--allowed-dirs=" + DEMO, "demo/app.py"])

@@ -44,6 +44,12 @@ python3 -m callwatch --allowed-dirs=/Users/bytedance/workspace/callwatch/demo_pk
 python3 -m callwatch --all --filter=c_native demo/app.py
 ```
 
+把 callwatch 自己的输出写到文件（被观察程序的 stdout 不受影响）：
+
+```
+python3 -m callwatch -o stacks.json -f json --allowed-dirs=/Users/bytedance/workspace/callwatch/demo demo/app.py
+```
+
 选项写在脚本名或 `-m` 之前；脚本名之后的参数原样传给脚本，不参与 callwatch 的解析。
 
 ## 记录范围
@@ -294,7 +300,7 @@ callwatch: 4 unique stack(s), 4 hit(s), 15 traced call(s)
 | `module` | string | 该帧的 `__name__`，可能为空字符串 |
 | `source` | string 或 null | `-s` 时是源码行，最多 200 个字符，取不到时为 `null`；没有 `-s` 时始终为 `null` |
 
-JSON 模式下 callwatch 自己不打印横幅和汇总，但被观察程序写到 stdout 的内容不会消失；需要干净的 JSON 时，只观察不向 stdout 输出的入口。
+JSON 模式下 callwatch 自己不打印横幅和汇总，但被观察程序写到 stdout 的内容不会消失；需要干净的 JSON 时用 `-o` 写到文件，或者只观察不向 stdout 输出的入口。
 
 ## 选项
 
@@ -303,6 +309,7 @@ JSON 模式下 callwatch 自己不打印横幅和汇总，但被观察程序写�
 | `--allowed-dirs DIRS` | `:` 分隔的绝对目录；只记录定义在这些目录下的调用 |
 | `--all` | 记录每一次调用，包括标准库和第三方库；不能与 `--allowed-dirs` 同用 |
 | `-f, --format text\|oneline\|json` | 输出格式，默认 `text` |
+| `-o, --output FILE` | 把 callwatch 的输出写到 FILE；默认为空，写到 stdout |
 | `-s, --source` | 每个帧下面附一行源码 |
 | `--no-dedupe` | 每次命中都打印，不合并相同的栈 |
 | `--max-hits N` | 最多记录 N 个不同的栈，0 表示不限；C 过滤器按 C 侧 key 计，展示的栈可能更少 |
@@ -356,7 +363,7 @@ C 过滤器对 64 位栈哈希不做碰撞校验；`--all` 记录全量时，极
 - [callwatch/_callwatch.c](callwatch/_callwatch.c)：`c_native` / `c_portable` 两个 C 过滤器
 - [setup.py](setup.py)：可选的 C 扩展构建
 - [demo/app.py](demo/app.py)：带线程、循环、异常的示例入口
-- [tests/test_callwatch.py](tests/test_callwatch.py)：54 个用例，覆盖输出格式、记录范围、去重、退出码、三种过滤器、JSON schema 与管道
+- [tests/test_callwatch.py](tests/test_callwatch.py)：57 个用例，覆盖输出格式、记录范围、去重、退出码、三种过滤器、JSON schema 与管道
 
 ## 测试
 

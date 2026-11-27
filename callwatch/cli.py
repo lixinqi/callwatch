@@ -35,6 +35,7 @@ what to record:
 
 what to show:
   -f, --format FORMAT  text (default), oneline, json
+  -o, --output FILE    write callwatch output to FILE (default: stdout)
   -s, --source         print the source line under every frame
       --no-dedupe      print every hit instead of one line per unique stack
       --max-hits N     stop recording new stacks after N (0 = unlimited)
@@ -69,6 +70,7 @@ class UsageError(Exception):
 class Options:
     allowed_dirs: List[str] = field(default_factory=list)
     fmt: str = "text"
+    output: Optional[str] = None
     source: bool = False
     dedupe: bool = True
     max_hits: int = 0
@@ -182,6 +184,14 @@ def parse_args(argv: List[str]) -> Options:
             continue
         if token.startswith("--format="):
             opts.fmt = token.split("=", 1)[1]
+            index += 1
+            continue
+        if token in ("-o", "--output"):
+            opts.output = _value(argv, index + 1, token)
+            index += 2
+            continue
+        if token.startswith("--output="):
+            opts.output = token.split("=", 1)[1]
             index += 1
             continue
         if token == "--max-hits":
@@ -417,45 +427,64 @@ def _main(argv: List[str]) -> int:
     except UsageError as exc:
         print(f"callwatch: {exc}", file=sys.stderr)
         return 2
-    recorder = Recorder(
-        matcher,
-        fmt=opts.fmt,
-        dedupe=opts.dedupe,
-        source=opts.source,
-        max_hits=opts.max_hits,
-        max_user_code_stack_length=opts.max_user_code_stack_length,
-        keep_bootstrap=opts.keep_bootstrap,
-        quiet=opts.quiet,
-        cwd=os.getcwd(),
-        filter=filter_name,
-        full=opts.all_functions,
-    )
+    output_handle = None
+    stream = sys.stdout
+    if opts.output:
+        try:
+            output_handle = open(opts.output, "w", encoding="utf-8")
+        except OSError as exc:
+            print(
+                f"callwatch: cannot open output file {opts.output!r}: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        stream = output_handle
 
-    if not opts.quiet and opts.fmt != "json":
-        target = f"-m {opts.module}" if opts.module else opts.script
-        if opts.all_functions:
-            what = "all calls"
-        elif opts.allowed_dirs:
-            what = "calls under " + ", ".join(matcher.dirs)
-        else:
-            what = "user code"
-        print(
-            "callwatch: filter=%s, watching %s in %s" % (filter_name, what, target),
-            flush=True,
+    try:
+        recorder = Recorder(
+            matcher,
+            fmt=opts.fmt,
+            dedupe=opts.dedupe,
+            source=opts.source,
+            max_hits=opts.max_hits,
+            max_user_code_stack_length=opts.max_user_code_stack_length,
+            keep_bootstrap=opts.keep_bootstrap,
+            quiet=opts.quiet,
+            cwd=os.getcwd(),
+            filter=filter_name,
+            full=opts.all_functions,
+            stream=stream,
         )
 
-    recorder.start()
-    try:
-        if opts.module:
-            _run_module(opts.module, opts.script_args)
-        else:
-            _run_script(opts.script or "", opts.script_args)
-    finally:
-        recorder.stop()
+        if not opts.quiet and opts.fmt != "json":
+            target = f"-m {opts.module}" if opts.module else opts.script
+            if opts.all_functions:
+                what = "all calls"
+            elif opts.allowed_dirs:
+                what = "calls under " + ", ".join(matcher.dirs)
+            else:
+                what = "user code"
+            print(
+                "callwatch: filter=%s, watching %s in %s" % (filter_name, what, target),
+                file=stream,
+                flush=True,
+            )
+
+        recorder.start()
         try:
-            recorder.finish()
-        except BrokenPipeError:
-            recorder.stdout_broken = True
+            if opts.module:
+                _run_module(opts.module, opts.script_args)
+            else:
+                _run_script(opts.script or "", opts.script_args)
+        finally:
+            recorder.stop()
+            try:
+                recorder.finish()
+            except BrokenPipeError:
+                recorder.stdout_broken = True
+    finally:
+        if output_handle is not None:
+            output_handle.close()
 
     if recorder.stdout_broken:
         _silence_stdout()
