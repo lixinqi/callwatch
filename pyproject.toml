@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "callwatch"
 version = "0.1.0"
-description = "Run a Python program and print the call stack of calls under selected directories or of every call"
+description = "Run a Python program and print the call stack of user code, calls under selected directories, or every call"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }

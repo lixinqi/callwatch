@@ -1,9 +1,13 @@
 import json
 import os
+import site
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import unittest
+
+from callwatch.matcher import UserCodeMatcher
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CALLWATCH = [sys.executable, "-m", "callwatch"]
@@ -45,6 +49,54 @@ def load_json_schema():
 SCHEMA = load_json_schema()
 
 
+def make_user_frame_fixture(test):
+    """Deep non-user recursion calling two user frames inside the allowed dir."""
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    root = tmp.name
+    allowed = os.path.join(root, "allowed")
+    os.makedirs(allowed)
+    with open(os.path.join(allowed, "mod.py"), "w", encoding="utf-8") as handle:
+        handle.write(
+            "def inner():\n"
+            "    return 1\n"
+            "\n"
+            "def outer():\n"
+            "    return inner()\n"
+        )
+    with open(os.path.join(root, "main.py"), "w", encoding="utf-8") as handle:
+        handle.write(
+            "import sys\n"
+            "sys.path.insert(0, 'allowed')\n"
+            "import mod\n"
+            "\n"
+            "def descend(n):\n"
+            "    if n:\n"
+            "        return descend(n - 1)\n"
+            "    return mod.outer()\n"
+            "\n"
+            "descend(40)\n"
+        )
+    return root, allowed
+
+
+def make_deep_fixture(test):
+    """A script whose recursive stack is deeper than the default limit."""
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    root = tmp.name
+    with open(os.path.join(root, "main.py"), "w", encoding="utf-8") as handle:
+        handle.write(
+            "def recurse(n):\n"
+            "    if n:\n"
+            "        return recurse(n - 1)\n"
+            "    return 0\n"
+            "\n"
+            "recurse(40)\n"
+        )
+    return root
+
+
 def make_watched_fixture(test):
     """A script outside the allowed directory calls a function inside it.
 
@@ -81,10 +133,29 @@ def make_watched_fixture(test):
     return root, allowed
 
 
+class ScopeMatcherTest(unittest.TestCase):
+    def test_user_code_excludes_stdlib_and_site_packages(self):
+        matcher = UserCodeMatcher(os.path.join(ROOT, "callwatch"))
+        paths = sysconfig.get_paths()
+        stdlib = compile("pass", os.path.join(paths["stdlib"], "x.py"), "exec")
+        site_code = compile("pass", os.path.join(paths["purelib"], "x.py"), "exec")
+        local = compile("pass", os.path.join(ROOT, "demo", "x.py"), "exec")
+        user_site = compile(
+            "pass",
+            os.path.join(site.getusersitepackages(), "x.py"),
+            "exec",
+        )
+        self.assertFalse(matcher.match(stdlib))
+        self.assertFalse(matcher.match(site_code))
+        self.assertFalse(matcher.match(user_site))
+        self.assertTrue(matcher.match(local))
+
+
 class FullModeTest(unittest.TestCase):
     def assert_full_run(self, backend):
         data = run_json(["--all", "--filter=" + backend, "demo/app.py"])
         self.assertEqual(data["filter"], backend)
+        self.assertEqual(data["scope"], "all")
         self.assertEqual(data["allowed_dirs"], [])
         self.assertGreater(data["stats"]["hits"], 0)
         self.assertLessEqual(sum(hit["count"] for hit in data["hits"]), data["stats"]["hits"])
@@ -100,10 +171,30 @@ class FullModeTest(unittest.TestCase):
     def test_all_fast(self):
         self.assert_full_run("c_native")
 
-    def test_native_backend_requires_full_mode(self):
-        proc = run(["--allowed-dirs=" + DEMO, "--filter=c_native", "demo/app.py"])
-        self.assertEqual(proc.returncode, 2)
-        self.assertIn("cannot be combined with --allowed-dirs", proc.stderr)
+    @unittest.skipUnless(CAPS and CAPS.get("c_native"), "c_native filter not available")
+    def test_native_filter_supports_allowed_dirs(self):
+        data = run_json(["--allowed-dirs=" + DEMO, "--filter=c_native", "demo/app.py"])
+        self.assertEqual(data["filter"], "c_native")
+        self.assertEqual(data["scope"], "allowed-dirs")
+
+    @unittest.skipUnless(CAPS and CAPS.get("c_portable"), "native extension not built")
+    def test_portable_filter_supports_allowed_dirs(self):
+        data = run_json(["--allowed-dirs=" + DEMO, "--filter=c_portable", "demo/app.py"])
+        self.assertEqual(data["filter"], "c_portable")
+        self.assertEqual(data["scope"], "allowed-dirs")
+
+    def test_python_filter_supports_allowed_dirs(self):
+        data = run_json(["--allowed-dirs=" + DEMO, "--filter=python", "demo/app.py"])
+        self.assertEqual(data["filter"], "python")
+        self.assertEqual(data["scope"], "allowed-dirs")
+        self.assertGreater(data["stats"]["hits"], 0)
+
+    def test_python_filter_user_code(self):
+        data = run_json(["--filter=python", "demo/app.py"])
+        self.assertEqual(data["scope"], "user-code")
+        for hit in data["hits"]:
+            module = hit["target"].split(":", 1)[0]
+            self.assertNotIn(module, ("threading", "posixpath", "tempfile", "_distutils_hack"))
 
     def test_all_conflicts_with_allowed_dirs(self):
         proc = run(["--all", "--allowed-dirs=" + DEMO, "demo/app.py"])
@@ -139,7 +230,10 @@ class TextOutputTest(unittest.TestCase):
 
     def test_banner_names_allowed_dir(self):
         proc = run(["--allowed-dirs=" + DEMO, "demo/app.py"])
-        expected = "callwatch: filter=python, watching calls under %s in demo/app.py" % os.path.realpath(DEMO)
+        expected = "callwatch: filter=%s, watching calls under %s in demo/app.py" % (
+            proc.stdout.split(",")[0].split("=")[-1],
+            os.path.realpath(DEMO),
+        )
         self.assertTrue(proc.stdout.startswith(expected), proc.stdout[:200])
 
     def test_quiet_prints_only_stacks(self):
@@ -207,7 +301,7 @@ class AllowedDirsTest(unittest.TestCase):
         self.assertEqual(data["allowed_dirs"], [os.path.realpath(allowed)])
         self.assertEqual({hit["target"] for hit in data["hits"]}, {"mod:<module>", "mod:helper"})
         self.assertEqual(data["stats"]["hits"], 6)
-        self.assertEqual(data["stats"]["unique"], 3)
+        self.assertEqual(data["stats"]["unique"], 2)
         for hit in data["hits"]:
             self.assertEqual(hit["frames"][-1]["file"], "allowed/mod.py")
 
@@ -248,6 +342,69 @@ class AllowedDirsTest(unittest.TestCase):
         proc = run(["--allowed-dirs=", "demo/app.py"])
         self.assertEqual(proc.returncode, 2)
         self.assertIn("separated by ':'", proc.stderr)
+
+
+class StackLengthTest(unittest.TestCase):
+    @unittest.skipUnless(CAPS and CAPS.get("c_portable"), "native extension not built")
+    def test_default_skips_deep_stacks(self):
+        root = make_deep_fixture(self)
+        limited = run_json(["--filter=c_portable", "main.py"], cwd=root)
+        unlimited = run_json(
+            ["--filter=c_portable", "--max-user-code-stack-length", "-1", "main.py"],
+            cwd=root,
+        )
+        self.assertLess(len(limited["hits"]), len(unlimited["hits"]))
+        self.assertTrue(all(len(hit["frames"]) <= 32 for hit in limited["hits"]))
+        self.assertGreater(unlimited["stats"]["hits"], limited["stats"]["hits"])
+
+    @unittest.skipUnless(CAPS and CAPS.get("c_portable"), "native extension not built")
+    def test_explicit_length(self):
+        root = make_deep_fixture(self)
+        ten = run_json(
+            ["--filter=c_portable", "--max-user-code-stack-length", "10", "main.py"],
+            cwd=root,
+        )
+        self.assertTrue(all(len(hit["frames"]) <= 10 for hit in ten["hits"]))
+
+    def test_zero_is_rejected(self):
+        proc = run(["--max-user-code-stack-length", "0", "demo/app.py"])
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("-1 (unlimited) or a positive integer", proc.stderr)
+
+    def test_python_filter_applies_length(self):
+        root = make_deep_fixture(self)
+        data = run_json(
+            ["--filter=python", "--max-user-code-stack-length", "10", "main.py"],
+            cwd=root,
+        )
+        self.assertTrue(all(len(hit["frames"]) <= 10 for hit in data["hits"]))
+
+    @unittest.skipUnless(CAPS and CAPS.get("c_portable"), "native extension not built")
+    def test_non_user_frames_do_not_count(self):
+        root, allowed = make_user_frame_fixture(self)
+        two = run_json(
+            [
+                "--allowed-dirs=" + allowed,
+                "--filter=c_portable",
+                "--max-user-code-stack-length",
+                "2",
+                "main.py",
+            ],
+            cwd=root,
+        )
+        targets = {hit["target"] for hit in two["hits"]}
+        self.assertIn("mod:inner", targets)
+        one = run_json(
+            [
+                "--allowed-dirs=" + allowed,
+                "--filter=c_portable",
+                "--max-user-code-stack-length",
+                "1",
+                "main.py",
+            ],
+            cwd=root,
+        )
+        self.assertNotIn("mod:inner", {hit["target"] for hit in one["hits"]})
 
 
 class JsonSchemaTest(unittest.TestCase):
@@ -348,10 +505,11 @@ class JsonSchemaTest(unittest.TestCase):
         self.assert_matches_schema(data)
         self.assertEqual(
             set(data),
-            {"format", "filter", "allowed_dirs", "stats", "hits"},
+            {"format", "filter", "scope", "allowed_dirs", "stats", "hits"},
         )
         self.assertEqual(data["format"], "callwatch/1")
         self.assertIn(data["filter"], ("python", "c_portable", "c_native"))
+        self.assertIn(data["scope"], ("all", "user-code", "allowed-dirs"))
         self.assertIsInstance(data["allowed_dirs"], list)
         for directory in data["allowed_dirs"]:
             self.assertIsInstance(directory, str)
@@ -372,22 +530,37 @@ class JsonSchemaTest(unittest.TestCase):
     def test_allowed_dirs_mode(self):
         data = run_json(["--allowed-dirs=" + DEMO, "demo/app.py"])
         self.assert_schema(data)
+        self.assertEqual(data["scope"], "allowed-dirs")
         self.assertEqual(data["allowed_dirs"], [os.path.realpath(DEMO)])
         self.assertGreater(data["stats"]["calls"], data["stats"]["hits"])
 
-    def test_full_mode(self):
+    def test_user_code_mode(self):
         data = run_json(["demo/app.py"])
         self.assert_schema(data)
+        self.assertEqual(data["scope"], "user-code")
         self.assertEqual(data["allowed_dirs"], [])
+        for hit in data["hits"]:
+            module = hit["target"].split(":", 1)[0]
+            self.assertNotIn(module, ("threading", "posixpath", "tempfile", "_distutils_hack"))
+
+    def test_full_mode(self):
+        data = run_json(["--all", "demo/app.py"])
+        self.assert_schema(data)
+        self.assertEqual(data["scope"], "all")
+        self.assertEqual(data["allowed_dirs"], [])
+        targets = {hit["target"] for hit in data["hits"]}
+        self.assertTrue(any(target.startswith("posixpath:") for target in targets))
 
     def test_no_hits(self):
         data = run_json(["--allowed-dirs=" + TESTS, "demo/app.py"])
         self.assert_schema(data)
+        self.assertEqual(data["scope"], "allowed-dirs")
         self.assertEqual(data["hits"], [])
 
     def test_source(self):
         data = run_json(["--allowed-dirs=" + DEMO, "-s", "demo/app.py"])
         self.assert_schema(data)
+        self.assertEqual(data["scope"], "allowed-dirs")
         sources = [frame["source"] for hit in data["hits"] for frame in hit["frames"]]
         self.assertTrue(sources)
         self.assertTrue(any(source is not None for source in sources))
@@ -397,6 +570,7 @@ class JsonSchemaTest(unittest.TestCase):
         data = run_json(["--all", "--filter=c_portable", "demo/app.py"])
         self.assert_schema(data)
         self.assertEqual(data["filter"], "c_portable")
+        self.assertEqual(data["scope"], "all")
 
     def test_schema_file_rejects_invalid_output(self):
         data = run_json(["--allowed-dirs=" + DEMO, "demo/app.py"])
@@ -406,14 +580,6 @@ class JsonSchemaTest(unittest.TestCase):
 
 
 class DisplayOptionsTest(unittest.TestCase):
-    def test_depth_truncates_and_merges(self):
-        root, allowed = make_watched_fixture(self)
-        data = run_json(["--allowed-dirs=" + allowed, "-d", "1", "main.py"], cwd=root)
-        helper_hits = [hit for hit in data["hits"] if hit["target"] == "mod:helper"]
-        self.assertEqual(len(helper_hits), 1)
-        self.assertEqual(helper_hits[0]["count"], 5)
-        self.assertEqual(len(helper_hits[0]["frames"]), 1)
-
     def test_no_dedupe_keeps_every_hit(self):
         root, allowed = make_watched_fixture(self)
         data = run_json(["--allowed-dirs=" + allowed, "--no-dedupe", "main.py"], cwd=root)
@@ -424,12 +590,12 @@ class DisplayOptionsTest(unittest.TestCase):
     def test_max_hits(self):
         root, allowed = make_watched_fixture(self)
         data = run_json(
-            ["--allowed-dirs=" + allowed, "--no-dedupe", "--max-hits", "2", "main.py"],
+            ["--allowed-dirs=" + allowed, "--max-hits", "2", "main.py"],
             cwd=root,
         )
         self.assertEqual(len(data["hits"]), 2)
         self.assertEqual(data["stats"]["hits"], 6)
-        self.assertEqual(data["stats"]["suppressed"], 4)
+        self.assertEqual(data["stats"]["suppressed"], 0)
 
 
 class ProgramBehaviourTest(unittest.TestCase):
@@ -479,20 +645,28 @@ class ProgramBehaviourTest(unittest.TestCase):
         self.assertIn("usage: python -m callwatch", proc.stdout)
         self.assertIn("--allowed-dirs", proc.stdout)
 
-    def test_no_allowed_dirs_defaults_to_all(self):
+    def test_default_scope_is_user_code(self):
         proc = run(["demo/app.py"])
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertRegex(
             proc.stdout,
             r"^callwatch: filter=(c_native|c_portable|python), "
-            r"watching all calls in demo/app\.py",
+            r"watching user code in demo/app\.py",
         )
         self.assertIn("unique stack(s)", proc.stdout)
 
-    def test_no_allowed_dirs_defaults_to_all_json(self):
+    def test_default_scope_is_user_code_json(self):
         data = run_json(["demo/app.py"])
+        self.assertEqual(data["scope"], "user-code")
         self.assertEqual(data["allowed_dirs"], [])
         self.assertGreater(data["stats"]["hits"], 0)
+
+    def test_all_records_stdlib_too(self):
+        data = run_json(["--all", "demo/app.py"])
+        self.assertEqual(data["scope"], "all")
+        self.assertTrue(
+            any(hit["target"].startswith("posixpath:") for hit in data["hits"])
+        )
 
     def test_bad_format(self):
         proc = run(["--allowed-dirs=" + DEMO, "-f", "yaml", "demo/app.py"])

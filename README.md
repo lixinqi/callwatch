@@ -1,10 +1,16 @@
 # callwatch
 
-启动一个 Python 程序，记录真正执行到的调用栈。不带 `--allowed-dirs` 时记录每一次 Python 调用（等同 `--all`）；带 `--allowed-dirs` 时只记录定义在这些目录下的函数调用。三个过滤器（python / c_portable / c_native）共用同一个回调，负责判断“这个栈见过没有”；回调只在新栈出现时构造并记录一次。
+启动一个 Python 程序，记录真正执行到的调用栈。默认只记录用户代码（不在标准库、`site-packages` 或 callwatch 自身）；`--allowed-dirs` 只记录指定目录下的函数调用；`--all` 记录每一次 Python 调用。三个过滤器（python / c_portable / c_native）共用同一个回调，负责判断“这个栈见过没有”；回调只在新栈出现时构造并记录一次。
 
 ## 用法
 
-在项目目录内：
+默认记录用户代码，不需要指定目录：
+
+```
+python3 -m callwatch demo/app.py
+```
+
+只记录指定目录下的代码：
 
 ```
 python3 -m callwatch --allowed-dirs=/Users/bytedance/workspace/callwatch/demo demo/app.py
@@ -30,13 +36,7 @@ callwatch --allowed-dirs=/path/to/repo /path/to/repo/script.py
 python3 -m callwatch --allowed-dirs=/Users/bytedance/workspace/callwatch/demo_pkg -m demo_pkg.app
 ```
 
-不带 `--allowed-dirs` 时进入全量模式，记录每一次调用：
-
-```
-python3 -m callwatch demo/app.py
-```
-
-`--all` 仍然可以显式写出；下面这条同时指定过滤器：
+记录所有调用，包括标准库和第三方库：
 
 ```
 python3 -m callwatch --all --filter=c_native demo/app.py
@@ -55,7 +55,7 @@ python3 -m callwatch --all --filter=c_native demo/app.py
 
 同一台机器、CPython 3.12、20 万次循环（约 40 万次调用）、进程级计时（含解释器启动）。
 
-`auto` 的规则：带 `--allowed-dirs` 时用 `python`；全量模式（不带 `--allowed-dirs`，或显式 `--all`）时优先 `c_native`，不可用则 `c_portable`，再不行回退 `python`。C 过滤器只支持全量模式，因为目录匹配没有下沉到 C；带 `--allowed-dirs` 时固定用 `python` 过滤器。
+`auto` 的规则：默认用户代码、`--allowed-dirs`、`--all` 三种范围都优先 `c_native`，不可用则 `c_portable`，再不行回退 `python`。范围判断在 C 过滤器里按 code 对象缓存（第一次见到 code 时问一次），所以 C 过滤器支持这三种范围；`--filter=python` 也可以。
 
 三个过滤器只负责“这个栈是否第一次出现、出现几次”，新栈统一交给 `Recorder._on_new_stack`；`python` 过滤器把自己已经抓好的帧一起传过去，C 过滤器只传帧对象和 key。命中后的 `Hit` 构造、显示和汇总只有一份实现。
 
@@ -69,14 +69,14 @@ python3 setup.py build_ext --inplace
 
 扩展是 `optional=True`：没有编译器或构建失败时，`--filter=python` 仍然可用，`c_native` / `c_portable` 会在启动时报错。
 
-C 过滤器在运行时缓冲所有新栈，结束时按显示出来的 `(文件, 行号, 函数)` 序列合并，再把次数写回；`python` 过滤器是边命中边打印的。`c_native` 和 `c_portable` 的 key 用的是代码对象地址和字节码偏移，不是源码行号，所以内部去重粒度和 `python` 过滤器不完全一样，但最终展示和计数一致。
+C 过滤器在运行时缓冲所有新栈，结束时按显示出来的 `(文件, 行号, 函数)` 序列合并，再把次数写回；`python` 过滤器是边命中边打印的。`c_native` 和 `c_portable` 的 key 用的是代码对象地址和字节码偏移，不是源码行号，不同过滤器的去重粒度不完全一样，展示的栈数可能有差异。
 
 ## 输出
 
 `demo/deco.py` 在 `demo` 目录下；`--allowed-dirs` 指向 `demo` 时，它记录到 4 个不同的栈：
 
 ```
-callwatch: filter=python, watching calls under /Users/bytedance/workspace/callwatch/demo in demo/deco.py
+callwatch: filter=c_native, watching calls under /Users/bytedance/workspace/callwatch/demo in demo/deco.py
 [1] __main__:<module>  (demo/deco.py:0)
   File "demo/deco.py", line 0, in <module>
 
@@ -93,7 +93,7 @@ callwatch: filter=python, watching calls under /Users/bytedance/workspace/callwa
   File "demo/deco.py", line 3, in wrapper
   File "demo/deco.py", line 8, in decorated
 
-callwatch: 4 unique stack(s), 4 hit(s), 17 traced call(s)
+callwatch: 4 unique stack(s), 4 hit(s), 15 traced call(s)
   #1      1x  __main__:<module>
   #2      1x  __main__:deco
   #3      1x  __main__:deco.<locals>.wrapper
@@ -113,12 +113,13 @@ callwatch: 4 unique stack(s), 4 hit(s), 17 traced call(s)
 ```json
 {
   "format": "callwatch/1",
-  "filter": "python",
+  "filter": "c_native",
+  "scope": "allowed-dirs",
   "allowed_dirs": [
     "/Users/bytedance/workspace/callwatch/demo"
   ],
   "stats": {
-    "calls": 18,
+    "calls": 15,
     "hits": 4,
     "unique": 4,
     "suppressed": 0
@@ -238,7 +239,8 @@ callwatch: 4 unique stack(s), 4 hit(s), 17 traced call(s)
 | --- | --- | --- |
 | `format` | string | 固定为 `"callwatch/1"` |
 | `filter` | string | 实际使用的过滤器：`"python"`、`"c_portable"` 或 `"c_native"`（`auto` 已经解析过） |
-| `allowed_dirs` | array of string | 生效的目录，绝对路径；全量模式为空数组 |
+| `scope` | string | 记录范围：`"all"`、`"user-code"` 或 `"allowed-dirs"` |
+| `allowed_dirs` | array of string | `scope` 为 `"allowed-dirs"` 时的绝对目录；其他范围为空数组 |
 | `stats` | object | 计数，字段见 `stats` 表 |
 | `hits` | array of object | 记录下来的栈：默认每个不同的栈一项，`--no-dedupe` 时每次命中一项；没有命中时为空数组 |
 
@@ -246,7 +248,7 @@ callwatch: 4 unique stack(s), 4 hit(s), 17 traced call(s)
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `calls` | integer，≥ 0 | 跟踪到的调用次数；带 `--allowed-dirs` 时包含没有命中的调用 |
+| `calls` | integer，≥ 0 | 跟踪到的调用次数；有范围过滤时包含没有命中的调用 |
 | `hits` | integer，≥ 0 | 命中的调用总数 |
 | `unique` | integer，≥ 0 | `hits` 数组的长度（默认是不同栈的数量，`--no-dedupe` 时是命中记录数） |
 | `suppressed` | integer，≥ 0 | 被 `--max-hits` 截掉、没有写进 `hits` 数组的记录数 |
@@ -274,9 +276,11 @@ callwatch: 4 unique stack(s), 4 hit(s), 17 traced call(s)
 
 JSON 模式下 callwatch 自己不打印横幅和汇总，但被观察程序写到 stdout 的内容不会消失；需要干净的 JSON 时，只观察不向 stdout 输出的入口。
 
-## 目录限制
+## 记录范围
 
-`--allowed-dirs` 是唯一的筛选方式：只记录代码对象定义在这些目录下的调用。值是一组绝对路径，用 `:` 分隔：
+默认范围是 **user-code**（用户代码）：记录代码对象所在文件不在标准库、`site-packages` / `dist-packages` 或 callwatch 自身目录的调用。排除路径在启动时从 `sysconfig` 和 `site` 自动算出，用户不需要提供目录。装在 `site-packages` 里的自有包默认不算 user-code；用 `--allowed-dirs` 指过去或 `--all` 即可。
+
+`--allowed-dirs` 换成显式的目录范围：只记录代码对象定义在这些目录下的调用。值是一组绝对路径，用 `:` 分隔：
 
 ```
 python3 -m callwatch --allowed-dirs=/repo/a:/repo/b script.py
@@ -286,19 +290,21 @@ python3 -m callwatch --allowed-dirs=/repo/a:/repo/b script.py
 
 不存在或拼错的目录不会单独报错，只是里面的函数不会命中；需要“必须有命中”时用 `--strict`。
 
-没有 glob、`@FILE`、逗号分隔这些写法，也没有排除项。不带 `--allowed-dirs` 时记录每一次调用；`--all` 可以显式写出，但不能和 `--allowed-dirs` 同用。
+默认还会跳过包含超过 32 个 user-code 帧的栈：`--max-user-code-stack-length 32`。这个上限只数 user-code 帧，非 user-code 帧不计入；超过时整条不记录。要保留深栈就把它调大，`-1` 表示不限。
+
+`--all` 关闭范围过滤，记录每一次调用，包括标准库和第三方库；它不能和 `--allowed-dirs` 同用。没有 glob、`@FILE`、逗号分隔这些写法，也没有排除项。
 
 ## 选项
 
 | 选项 | 作用 |
 | --- | --- |
 | `--allowed-dirs DIRS` | `:` 分隔的绝对目录；只记录定义在这些目录下的调用 |
-| `--all` | 记录每一次调用；不带 `--allowed-dirs` 时这是默认行为，不能与 `--allowed-dirs` 同用 |
+| `--all` | 记录每一次调用，包括标准库和第三方库；不能与 `--allowed-dirs` 同用 |
 | `-f, --format text\|oneline\|json` | 输出格式，默认 `text` |
-| `-d, --depth N` | 只保留最内层 N 个帧，0 表示全部 |
 | `-s, --source` | 每个帧下面附一行源码 |
 | `--no-dedupe` | 每次命中都打印，不合并相同的栈 |
 | `--max-hits N` | 记录到 N 个不同的栈后不再新增，0 表示不限 |
+| `--max-user-code-stack-length N` | user-code 帧数超过 N 时整条不记录，-1 表示不限，默认 32 |
 | `--keep-bootstrap` | 保留 runpy、importlib 的帧 |
 | `--filter auto\|python\|c_portable\|c_native` | 选择过滤器，默认 `auto` |
 | `-m, --module MODULE` | 按模块运行，等价于 `python -m MODULE` |
@@ -311,9 +317,11 @@ python3 -m callwatch --allowed-dirs=/repo/a:/repo/b script.py
 
 ## 去重
 
-默认按调用栈的 `(文件, 行号, 函数)` 序列去重，同一个栈再次出现只把次数加一，结束时按次数排序列出。`-d` 截断发生在去重之前，所以截得越短，不同来源的栈越容易合并成一个（`-d 1` 时所有命中都只剩目标函数那一帧）。
+默认按调用栈的 `(文件, 行号, 函数)` 序列去重，同一个栈再次出现只把次数加一，结束时按次数排序列出。
 
 C 过滤器在 C 里按 64 位栈哈希去重，结束时会再按显示序列合并一次；命中次数在 C 表里累加，`--max-hits` 截掉的栈记在 `suppressed` 里。
+
+计算这个栈哈希时，每一帧先取一个值：user-code 帧取代码对象与字节码偏移的哈希，其他帧取 0；再按 `seed ^= hash_value(v) + 0x9e3779b9 + (seed << 6) + (seed >> 2)` 逐帧累计。注意 `hash_combine(seed, 0)` 不是恒等，所以非 user-code 帧的**数量和位置**仍会影响栈 key，被忽略的是它们的代码身份。`--all` 时所有帧都按 user-code 参与。python 过滤器用零槽位做同样的区分。
 
 ## 限制
 
@@ -333,18 +341,18 @@ C 代码触发的回调（`list.sort` 的 key、信号处理、扩展模块的�
 
 `c_native` 依赖内部头文件 `internal/pycore_frame.h`，没有安装 Python 开发头文件、或者版本还没适配时不可用；`c_portable` 只用公开 API，但 3.12 以下没有 `sys.monitoring`，会走 `PyEval_SetProfile`，开销高于 3.12。
 
-C 过滤器对 64 位栈哈希不做碰撞校验；全量模式记录时，极小概率两个不同栈会被合并。
+C 过滤器对 64 位栈哈希不做碰撞校验；`--all` 记录全量时，极小概率两个不同栈会被合并。
 
 ## 文件
 
 - [callwatch/cli.py](callwatch/cli.py)：参数解析、过滤器选择、脚本与模块的启动方式、退出码
 - [callwatch/recorder.py](callwatch/recorder.py)：Python 钩子、栈抓取、去重、输出，以及 C 过滤器的接线
-- [callwatch/matcher.py](callwatch/matcher.py)：目录匹配
+- [callwatch/matcher.py](callwatch/matcher.py)：记录范围判定（user-code / 目录）
 - [callwatch-1.schema.json](callwatch-1.schema.json)：`-f json` 输出的 JSON Schema
 - [callwatch/_callwatch.c](callwatch/_callwatch.c)：`c_native` / `c_portable` 两个 C 过滤器
 - [setup.py](setup.py)：可选的 C 扩展构建
 - [demo/app.py](demo/app.py)：带线程、循环、异常的示例入口
-- [tests/test_callwatch.py](tests/test_callwatch.py)：44 个用例，覆盖输出格式、目录限制、去重、退出码、三种过滤器、JSON schema 与管道
+- [tests/test_callwatch.py](tests/test_callwatch.py)：54 个用例，覆盖输出格式、记录范围、去重、退出码、三种过滤器、JSON schema 与管道
 
 ## 测试
 

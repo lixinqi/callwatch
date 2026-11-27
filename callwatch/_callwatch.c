@@ -60,19 +60,33 @@ typedef struct {
     void *frame;
     uintptr_t code;
     uint64_t prefix;
+    int user;
 } StackEntry;
+
+typedef struct {
+    PyCodeObject *code;
+    int allowed;
+} CodeEntry;
 
 static Entry *g_table = NULL;
 static size_t g_cap = 0;
 static size_t g_used = 0;
 
+static CodeEntry *g_codes = NULL;
+static size_t g_codes_cap = 0;
+static size_t g_codes_used = 0;
+static PyObject *g_should_record = NULL;
+
 static CW_TLS StackEntry *t_stack = NULL;
 static CW_TLS size_t t_len = 0;
+static CW_TLS size_t t_user_len = 0;
 static CW_TLS size_t t_cap = 0;
 
 static unsigned long long g_calls = 0;
+static unsigned long long g_hits = 0;
 static unsigned long long g_suppressed = 0;
 static unsigned long long g_max_hits = 0;
+static unsigned long long g_max_user_frames = 0;
 static int g_dedupe = 1;
 static CW_TLS int g_in_callback = 0;
 static PyObject *g_cb = NULL;
@@ -83,6 +97,20 @@ clear_thread_stack(void)
     free(t_stack);
     t_stack = NULL;
     t_len = t_cap = 0;
+    t_user_len = 0;
+}
+
+static void
+clear_codes(void)
+{
+    for (size_t i = 0; i < g_codes_cap; i++) {
+        if (g_codes[i].code) {
+            Py_DECREF(g_codes[i].code);
+        }
+    }
+    free(g_codes);
+    g_codes = NULL;
+    g_codes_cap = g_codes_used = 0;
 }
 
 static void
@@ -92,8 +120,11 @@ reset_state(void)
     g_table = NULL;
     g_cap = g_used = 0;
     clear_thread_stack();
-    g_calls = g_suppressed = 0;
+    clear_codes();
+    Py_CLEAR(g_should_record);
+    g_calls = g_hits = g_suppressed = 0;
     g_max_hits = 0;
+    g_max_user_frames = 0;
     g_dedupe = 1;
     g_in_callback = 0;
 }
@@ -121,9 +152,15 @@ table_grow(void)
 }
 
 static inline uint64_t
-mix_key(uint64_t parent, uintptr_t code, int line)
+frame_hash(uintptr_t code, int line)
 {
-    return parent * 1000003ULL ^ (uint64_t)code ^ (uint64_t)(unsigned int)line * 0x9E3779B1ULL;
+    return (uint64_t)code ^ (uint64_t)(unsigned int)line * 0x9E3779B1ULL;
+}
+
+static inline uint64_t
+hash_combine(uint64_t seed, uint64_t value)
+{
+    return seed ^ (value + 0x9E3779B9ULL + (seed << 6) + (seed >> 2));
 }
 
 static int
@@ -202,7 +239,7 @@ record_lazy(uint64_t key)
 }
 
 static int
-push_frame(void *frame, uintptr_t code, uint64_t prefix)
+push_frame(void *frame, uintptr_t code, uint64_t prefix, int user)
 {
     if (t_len == t_cap) {
         size_t newcap = t_cap ? t_cap * 2 : 256;
@@ -216,8 +253,86 @@ push_frame(void *frame, uintptr_t code, uint64_t prefix)
     t_stack[t_len].frame = frame;
     t_stack[t_len].code = code;
     t_stack[t_len].prefix = prefix;
+    t_stack[t_len].user = user;
     t_len++;
+    if (user) {
+        t_user_len++;
+    }
     return 0;
+}
+
+static size_t
+code_slot(PyCodeObject *code, size_t cap)
+{
+    return ((size_t)(uintptr_t)code >> 4) & (cap - 1);
+}
+
+static int
+codes_grow(void)
+{
+    size_t newcap = g_codes_cap ? g_codes_cap * 2 : 256;
+    CodeEntry *tab = calloc(newcap, sizeof(CodeEntry));
+    if (!tab) {
+        return -1;
+    }
+    for (size_t i = 0; i < g_codes_cap; i++) {
+        if (!g_codes[i].code) {
+            continue;
+        }
+        size_t j = code_slot(g_codes[i].code, newcap);
+        while (tab[j].code) {
+            j = (j + 1) & (newcap - 1);
+        }
+        tab[j] = g_codes[i];
+    }
+    free(g_codes);
+    g_codes = tab;
+    g_codes_cap = newcap;
+    return 0;
+}
+
+/* Ask the Python scope predicate once per code object.  The cache keeps a
+ * reference so a recycled code object address cannot inherit an old answer. */
+static int
+code_allowed(PyCodeObject *code)
+{
+    if (!g_should_record) {
+        return 1;
+    }
+    if (!g_codes_cap || g_codes_used * 4 >= g_codes_cap * 3) {
+        if (codes_grow() < 0) {
+            return 1;
+        }
+    }
+    size_t i = code_slot(code, g_codes_cap);
+    while (g_codes[i].code) {
+        if (g_codes[i].code == code) {
+            return g_codes[i].allowed;
+        }
+        i = (i + 1) & (g_codes_cap - 1);
+    }
+
+    int allowed = 0;
+    g_in_callback++;
+    PyObject *answer = PyObject_CallOneArg(g_should_record, (PyObject *)code);
+    g_in_callback--;
+    if (answer) {
+        allowed = PyObject_IsTrue(answer);
+        Py_DECREF(answer);
+        if (allowed < 0) {
+            PyErr_Clear();
+            allowed = 0;
+        }
+    }
+    else {
+        PyErr_Clear();
+    }
+
+    Py_INCREF(code);
+    g_codes[i].code = code;
+    g_codes[i].allowed = allowed;
+    g_codes_used++;
+    return allowed;
 }
 
 /* ------------------------------------------------------------------ */
@@ -256,9 +371,11 @@ seed_iframes(void)
     uint64_t prefix = 0;
     for (size_t i = n; i-- > 0;) {
         struct _PyInterpreterFrame *frame = frames[i];
-        int line = PyCode_Addr2Line(frame->f_code, _PyInterpreterFrame_LASTI(frame));
-        push_frame((void *)frame, (uintptr_t)frame->f_code, prefix);
-        prefix = mix_key(prefix, (uintptr_t)frame->f_code, line);
+        int offset = _PyInterpreterFrame_LASTI(frame);
+        int user = code_allowed(frame->f_code);
+        push_frame((void *)frame, (uintptr_t)frame->f_code, prefix, user);
+        uint64_t value = user ? frame_hash((uintptr_t)frame->f_code, offset) : 0;
+        prefix = hash_combine(prefix, value);
     }
     free(frames);
 }
@@ -267,30 +384,45 @@ static CW_ALWAYS_INLINE void
 fast_enter(struct _PyInterpreterFrame *callee, int callee_offset)
 {
     struct _PyInterpreterFrame *caller = callee->previous;
+    int callee_user = code_allowed(callee->f_code);
 
     while (t_len && t_stack[t_len - 1].frame != (void *)caller) {
+        if (t_stack[t_len - 1].user) {
+            t_user_len--;
+        }
         t_len--;
     }
 
     uint64_t parent = 0;
-    uintptr_t caller_code = 0;
-    int have_entry = 0;
     if (t_len) {
-        parent = t_stack[t_len - 1].prefix;
-        caller_code = t_stack[t_len - 1].code;
-        have_entry = 1;
-    }
-    if (caller) {
-        if (!have_entry) {
-            caller_code = (uintptr_t)caller->f_code;
+        StackEntry *top = &t_stack[t_len - 1];
+        parent = top->prefix;
+        uint64_t value = 0;
+        if (top->user && caller) {
+            value = frame_hash(top->code, _PyInterpreterFrame_LASTI(caller));
         }
-        parent = mix_key(parent, caller_code, _PyInterpreterFrame_LASTI(caller));
+        parent = hash_combine(parent, value);
+    }
+    else if (caller) {
+        int caller_user = code_allowed(caller->f_code);
+        uint64_t value = 0;
+        if (caller_user) {
+            value = frame_hash((uintptr_t)caller->f_code, _PyInterpreterFrame_LASTI(caller));
+        }
+        parent = hash_combine(parent, value);
     }
 
-    uint64_t key = mix_key(parent, (uintptr_t)callee->f_code, callee_offset);
-    push_frame((void *)callee, (uintptr_t)callee->f_code, parent);
+    uint64_t value = callee_user ? frame_hash((uintptr_t)callee->f_code, callee_offset) : 0;
+    uint64_t key = hash_combine(parent, value);
+    push_frame((void *)callee, (uintptr_t)callee->f_code, parent, callee_user);
     g_calls++;
-    record_lazy(key);
+    if (g_max_user_frames && t_user_len > g_max_user_frames) {
+        return;
+    }
+    if (callee_user) {
+        g_hits++;
+        record_lazy(key);
+    }
 }
 
 static PyObject *
@@ -358,9 +490,11 @@ seed_pyframes(void)
     for (size_t i = n; i-- > 0;) {
         PyFrameObject *frame = frames[i];
         PyCodeObject *code = PyFrame_GetCode(frame);
-        int line = PyFrame_GetLineNumber(frame);
-        push_frame((void *)frame, (uintptr_t)code, prefix);
-        prefix = mix_key(prefix, (uintptr_t)code, line);
+        int offset = CW_FRAME_LASTI(frame);
+        int user = code_allowed(code);
+        push_frame((void *)frame, (uintptr_t)code, prefix, user);
+        uint64_t value = user ? frame_hash((uintptr_t)code, offset) : 0;
+        prefix = hash_combine(prefix, value);
         Py_XDECREF(code);
     }
     for (size_t i = 0; i < n; i++) {
@@ -372,31 +506,47 @@ seed_pyframes(void)
 static void
 portable_enter(PyFrameObject *callee, PyFrameObject *caller, PyCodeObject *callee_code, int callee_offset)
 {
+    int callee_user = code_allowed(callee_code);
+
     while (t_len && t_stack[t_len - 1].frame != (void *)caller) {
+        if (t_stack[t_len - 1].user) {
+            t_user_len--;
+        }
         t_len--;
     }
 
     uint64_t parent = 0;
-    uintptr_t caller_code = 0;
-    int have_entry = 0;
     if (t_len) {
-        parent = t_stack[t_len - 1].prefix;
-        caller_code = t_stack[t_len - 1].code;
-        have_entry = 1;
-    }
-    if (caller) {
-        if (!have_entry) {
-            PyCodeObject *code = PyFrame_GetCode(caller);
-            caller_code = (uintptr_t)code;
-            Py_XDECREF(code);
+        StackEntry *top = &t_stack[t_len - 1];
+        parent = top->prefix;
+        uint64_t value = 0;
+        if (top->user && caller) {
+            value = frame_hash(top->code, CW_FRAME_LASTI(caller));
         }
-        parent = mix_key(parent, caller_code, CW_FRAME_LASTI(caller));
+        parent = hash_combine(parent, value);
+    }
+    else if (caller) {
+        PyCodeObject *caller_code = PyFrame_GetCode(caller);
+        int caller_user = code_allowed(caller_code);
+        uint64_t value = 0;
+        if (caller_user) {
+            value = frame_hash((uintptr_t)caller_code, CW_FRAME_LASTI(caller));
+        }
+        parent = hash_combine(parent, value);
+        Py_XDECREF(caller_code);
     }
 
-    uint64_t key = mix_key(parent, (uintptr_t)callee_code, callee_offset);
-    push_frame((void *)callee, (uintptr_t)callee_code, parent);
+    uint64_t value = callee_user ? frame_hash((uintptr_t)callee_code, callee_offset) : 0;
+    uint64_t key = hash_combine(parent, value);
+    push_frame((void *)callee, (uintptr_t)callee_code, parent, callee_user);
     g_calls++;
-    record(key, callee);
+    if (g_max_user_frames && t_user_len > g_max_user_frames) {
+        return;
+    }
+    if (callee_user) {
+        g_hits++;
+        record(key, callee);
+    }
 }
 
 static PyObject *
@@ -461,14 +611,25 @@ static PyObject *
 start(PyObject *self, PyObject *args)
 {
     PyObject *cb;
+    PyObject *should_record = Py_None;
     int dedupe = 1;
     unsigned long long max_hits = 0;
-    if (!PyArg_ParseTuple(args, "O|pK", &cb, &dedupe, &max_hits)) {
+    unsigned long long max_user_frames = 0;
+    if (!PyArg_ParseTuple(args, "O|pKOK", &cb, &dedupe, &max_hits, &should_record, &max_user_frames)) {
         return NULL;
     }
     reset_state();
     g_dedupe = dedupe;
     g_max_hits = max_hits;
+    g_max_user_frames = max_user_frames;
+    if (should_record != Py_None) {
+        if (!PyCallable_Check(should_record)) {
+            PyErr_SetString(PyExc_TypeError, "should_record must be callable or None");
+            return NULL;
+        }
+        Py_INCREF(should_record);
+        g_should_record = should_record;
+    }
     Py_INCREF(cb);
     Py_XSETREF(g_cb, cb);
     Py_RETURN_NONE;
@@ -539,7 +700,8 @@ stop(PyObject *self, PyObject *args)
         }
     }
 
-    PyObject *result = Py_BuildValue("(KKKO)", g_calls, (unsigned long long)g_used,
+    PyObject *result = Py_BuildValue("(KKKKO)", g_calls, g_hits,
+                                     (unsigned long long)g_used,
                                      g_suppressed, counts);
     Py_DECREF(counts);
     reset_state();
@@ -556,7 +718,7 @@ capabilities(PyObject *self, PyObject *args)
 }
 
 static PyMethodDef methods[] = {
-    {"start", start, METH_VARARGS, "start(callback, dedupe=True, max_hits=0)"},
+    {"start", start, METH_VARARGS, "start(callback, dedupe=True, max_hits=0, should_record=None, max_user_code_stack_length=0)"},
     {"seed", seed, METH_VARARGS, "seed stack from the current frames"},
     {"stop", stop, METH_NOARGS, "stop and return (calls, unique, suppressed, counts)"},
     {"install_current_thread", install_current_thread, METH_NOARGS, ""},

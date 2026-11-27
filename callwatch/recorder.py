@@ -85,10 +85,10 @@ class Recorder:
         matcher,
         *,
         fmt: str = "text",
-        depth: int = 0,
         dedupe: bool = True,
         source: bool = False,
         max_hits: int = 0,
+        max_user_code_stack_length: int = 32,
         keep_bootstrap: bool = False,
         quiet: bool = False,
         cwd: Optional[str] = None,
@@ -98,10 +98,10 @@ class Recorder:
     ) -> None:
         self.matcher = matcher
         self.fmt = fmt
-        self.depth = depth
         self.dedupe = dedupe
         self.source = source
         self.max_hits = max_hits
+        self.max_user_code_stack_length = max_user_code_stack_length
         self.keep_bootstrap = keep_bootstrap
         self.quiet = quiet
         self.filter_name = filter
@@ -119,6 +119,10 @@ class Recorder:
         self.limit_reached = False
 
         self._key_counts: Dict[Tuple[Tuple[int, int], ...], int] = {}
+        self._path_cache: Dict[str, Tuple[str, str]] = {}
+        self._label_cache: Dict[str, Tuple[str, str]] = {}
+        self._frame_cache: Dict[Tuple[str, int, str, str], Frame] = {}
+        self._internal_cache: Dict[str, bool] = {}
         self._lock = threading.RLock()
         self._prev_profile = None
         self._prev_thread_profile = None
@@ -178,7 +182,14 @@ class Recorder:
         from . import _callwatch as native
 
         self._native = native
-        native.start(self._on_new_stack, self.dedupe, self.max_hits)
+        should_record = None if self.full else self._should_record
+        native.start(
+            self._on_new_stack,
+            self.dedupe,
+            self.max_hits,
+            should_record,
+            0 if self.max_user_code_stack_length == -1 else self.max_user_code_stack_length,
+        )
 
         if self._native_use_monitoring():
             mon = sys.monitoring
@@ -231,8 +242,8 @@ class Recorder:
         self._native = None
         if native is None:
             return
-        calls, unique, suppressed, counts = native.stop()
-        self.total_hits = calls
+        calls, hits, unique, suppressed, counts = native.stop()
+        self.total_hits = hits
         self.suppressed = suppressed
         self.limit_reached = bool(suppressed)
         self.calls_seen = calls
@@ -304,8 +315,11 @@ class Recorder:
             except Exception:
                 pass
 
+    def _should_record(self, code) -> bool:
+        return self.matcher.match(code)
+
     def _maybe_record(self, frame) -> None:
-        if not self.full and not self.matcher.match(frame.f_code):
+        if not self.full and not self._should_record(frame.f_code):
             return
 
         raw = self._capture_raw(frame)
@@ -314,8 +328,17 @@ class Recorder:
 
         # Frame code objects are represented by ``id()``; see the note in the
         # original implementation history: hashing a code object is structural
-        # and re-hashes the whole module code.
-        key = tuple((id(item.f_code), item.f_lineno) for item in raw)
+        # and re-hashes the whole module code.  Frames outside the recorded
+        # scope contribute a zero slot, like the C filters' zero frame hash.
+        if self.full:
+            key = tuple((id(item.f_code), item.f_lineno) for item in raw)
+        else:
+            key = tuple(
+                (id(item.f_code), item.f_lineno)
+                if self.matcher.match(item.f_code)
+                else (0, 0)
+                for item in raw
+            )
 
         with self._lock:
             self.total_hits += 1
@@ -340,6 +363,13 @@ class Recorder:
             raw.append(current)
             current = current.f_back
         raw.reverse()
+        if self.filter_name == "python" and self.max_user_code_stack_length != -1:
+            if self.full:
+                user_frames = len(raw)
+            else:
+                user_frames = sum(1 for item in raw if self.matcher.match(item.f_code))
+            if user_frames > self.max_user_code_stack_length:
+                return []
 
         kept = []
         for item in raw:
@@ -347,39 +377,63 @@ class Recorder:
                 continue
             kept.append(item)
 
-        if self.depth and len(kept) > self.depth:
-            kept = kept[-self.depth:]
         return kept
 
     def _is_internal(self, filename: str) -> bool:
+        cached = self._internal_cache.get(filename)
+        if cached is not None:
+            return cached
         if filename.startswith(self._tool_dir + os.sep):
-            return True
-        if self.keep_bootstrap:
-            return False
-        if filename.startswith(_BOOTSTRAP_PREFIXES):
-            return True
-        return filename.endswith(_BOOTSTRAP_SUFFIXES)
+            internal = True
+        elif self.keep_bootstrap:
+            internal = False
+        elif filename.startswith(_BOOTSTRAP_PREFIXES):
+            internal = True
+        else:
+            internal = filename.endswith(_BOOTSTRAP_SUFFIXES)
+        self._internal_cache[filename] = internal
+        return internal
 
     def _describe(self, frame) -> Frame:
         code = frame.f_code
         filename = code.co_filename
+        module = frame.f_globals.get("__name__") or ""
+        line = frame.f_lineno
         qualname = getattr(code, "co_qualname", None) or code.co_name
-        # A method reads better as ``Service.handle``; a plain function keeps
-        # its short name even when it is nested in a closure.
-        label = qualname if "." in qualname and ".<locals>." not in qualname else code.co_name
+        key = (filename, line, module, qualname)
+        cached = self._frame_cache.get(key)
+        if cached is not None:
+            return cached
+
+        path_info = self._path_cache.get(filename)
+        if path_info is None:
+            path_info = (self._display(filename), self._absolute(filename))
+            self._path_cache[filename] = path_info
+        label_info = self._label_cache.get(qualname)
+        if label_info is None:
+            # A method reads better as ``Service.handle``; a plain function keeps
+            # its short name even when it is nested in a closure.
+            label = qualname if "." in qualname and ".<locals>." not in qualname else code.co_name
+            label_info = (label, qualname)
+            self._label_cache[qualname] = label_info
+        file, path = path_info
+        label, qualname = label_info
+
         source = None
         if self.source:
-            text = linecache.getline(filename, frame.f_lineno).strip()
+            text = linecache.getline(filename, line).strip()
             source = text[:_SOURCE_LIMIT] or None
-        return Frame(
-            file=self._display(filename),
-            path=self._absolute(filename),
-            line=frame.f_lineno,
+        described = Frame(
+            file=file,
+            path=path,
+            line=line,
             function=label,
             qualname=qualname,
-            module=frame.f_globals.get("__name__") or "",
+            module=module,
             source=source,
         )
+        self._frame_cache[key] = described
+        return described
 
     def _display(self, filename: str) -> str:
         if filename.startswith("<"):
@@ -469,10 +523,17 @@ class Recorder:
         self.stream.flush()
 
     def as_dict(self) -> Dict[str, Any]:
+        if self.full:
+            scope = "all"
+            allowed_dirs: List[str] = []
+        else:
+            scope = self.matcher.scope
+            allowed_dirs = self.matcher.allowed_dirs
         return {
             "format": "callwatch/1",
             "filter": self.filter_name,
-            "allowed_dirs": self.matcher.dirs if self.matcher is not None else [],
+            "scope": scope,
+            "allowed_dirs": allowed_dirs,
             "stats": {
                 "calls": self.calls_seen,
                 "hits": self.total_hits,

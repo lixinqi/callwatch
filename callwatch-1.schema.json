@@ -4,13 +4,16 @@
   "description": "Output of `callwatch -f json`.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["format", "filter", "allowed_dirs", "stats", "hits"],
+  "required": ["format", "filter", "scope", "allowed_dirs", "stats", "hits"],
   "properties": {
     "format": {
       "const": "callwatch/1"
     },
     "filter": {
       "enum": ["python", "c_portable", "c_native"]
+    },
+    "scope": {
+      "enum": ["all", "user-code", "allowed-dirs"]
     },
     "allowed_dirs": {
       "type": "array",

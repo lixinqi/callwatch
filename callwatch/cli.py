@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 
 from . import __version__
-from .matcher import DirectoryMatcher
+from .matcher import DirectoryMatcher, UserCodeMatcher
 from .recorder import Recorder
 
 USAGE = """\
@@ -21,8 +21,8 @@ usage: python -m callwatch [options] SCRIPT [ARG ...]
        python -m callwatch [options] -m MODULE [ARG ...]
 
 Run SCRIPT (or MODULE) and print the call stack every time a watched
-function is called.  Without --allowed-dirs every call is recorded;
-native filters only support that full mode.
+function is called.  By default only user code is recorded; --all
+records every call.
 """
 
 HELP = USAGE + """
@@ -30,14 +30,17 @@ what to record:
       --allowed-dirs DIRS
                        colon-separated absolute directories; only calls to
                        functions defined under them are recorded
-      --all            record every call (default when --allowed-dirs is omitted)
+      --all            record every call, including the standard library and
+                       third-party packages (default: user code only)
 
 what to show:
   -f, --format FORMAT  text (default), oneline, json
-  -d, --depth N        keep only the N innermost frames (0 = all)
   -s, --source         print the source line under every frame
       --no-dedupe      print every hit instead of one line per unique stack
       --max-hits N     stop recording new stacks after N (0 = unlimited)
+      --max-user-code-stack-length N
+                       skip stacks with more than N user-code frames
+                       (-1 = unlimited; default: 32)
       --keep-bootstrap keep runpy/importlib frames in the stack
       --filter NAME    auto, python, c_portable or c_native (default: auto)
 
@@ -66,10 +69,10 @@ class UsageError(Exception):
 class Options:
     allowed_dirs: List[str] = field(default_factory=list)
     fmt: str = "text"
-    depth: int = 0
     source: bool = False
     dedupe: bool = True
     max_hits: int = 0
+    max_user_code_stack_length: int = 32
     keep_bootstrap: bool = False
     quiet: bool = False
     strict: bool = False
@@ -95,6 +98,16 @@ def _integer(text: str, option: str) -> int:
         raise UsageError(f"{option} expects an integer, got {text!r}") from None
     if value < 0:
         raise UsageError(f"{option} expects a non-negative integer")
+    return value
+
+
+def _stack_length(text: str, option: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise UsageError(f"{option} expects an integer, got {text!r}") from None
+    if value == 0 or value < -1:
+        raise UsageError(f"{option} expects -1 (unlimited) or a positive integer")
     return value
 
 
@@ -171,20 +184,22 @@ def parse_args(argv: List[str]) -> Options:
             opts.fmt = token.split("=", 1)[1]
             index += 1
             continue
-        if token in ("-d", "--depth"):
-            opts.depth = _integer(_value(argv, index + 1, token), token)
-            index += 2
-            continue
-        if token.startswith("--depth="):
-            opts.depth = _integer(token.split("=", 1)[1], "--depth")
-            index += 1
-            continue
         if token == "--max-hits":
             opts.max_hits = _integer(_value(argv, index + 1, token), token)
             index += 2
             continue
         if token.startswith("--max-hits="):
             opts.max_hits = _integer(token.split("=", 1)[1], "--max-hits")
+            index += 1
+            continue
+        if token == "--max-user-code-stack-length":
+            opts.max_user_code_stack_length = _stack_length(_value(argv, index + 1, token), token)
+            index += 2
+            continue
+        if token.startswith("--max-user-code-stack-length="):
+            opts.max_user_code_stack_length = _stack_length(
+                token.split("=", 1)[1], "--max-user-code-stack-length"
+            )
             index += 1
             continue
         if token in ("-m", "--module"):
@@ -222,8 +237,6 @@ def _native_capabilities():
 def _choose_filter(opts: Options):
     caps = _native_capabilities()
     if opts.filter_name == "auto":
-        if not opts.all_functions:
-            return "python"
         if caps and caps.get("c_native"):
             return "c_native"
         if caps and caps.get("c_portable"):
@@ -231,10 +244,6 @@ def _choose_filter(opts: Options):
         return "python"
     if opts.filter_name == "python":
         return "python"
-    if not opts.all_functions:
-        raise UsageError(
-            "c_native/c_portable filters record every call and cannot be combined with --allowed-dirs"
-        )
     if caps is None:
         raise UsageError("native extension is not built; use --filter=python")
     if opts.filter_name == "c_native" and not caps.get("c_native"):
@@ -388,9 +397,14 @@ def _main(argv: List[str]) -> int:
         print(f"callwatch {__version__}")
         return 0
 
-    # No directory limit means the full mode, the same as passing --all.
-    if not opts.allowed_dirs:
-        opts.all_functions = True
+    # --all is the only way to disable the scope filter; --allowed-dirs
+    # replaces the default user-code scope.
+    if opts.all_functions:
+        matcher = None
+    elif opts.allowed_dirs:
+        matcher = DirectoryMatcher(opts.allowed_dirs)
+    else:
+        matcher = UserCodeMatcher(_TOOL_DIR)
 
     try:
         _validate(opts)
@@ -403,14 +417,13 @@ def _main(argv: List[str]) -> int:
     except UsageError as exc:
         print(f"callwatch: {exc}", file=sys.stderr)
         return 2
-    matcher = DirectoryMatcher(opts.allowed_dirs) if opts.allowed_dirs else None
     recorder = Recorder(
         matcher,
         fmt=opts.fmt,
-        depth=opts.depth,
         dedupe=opts.dedupe,
         source=opts.source,
         max_hits=opts.max_hits,
+        max_user_code_stack_length=opts.max_user_code_stack_length,
         keep_bootstrap=opts.keep_bootstrap,
         quiet=opts.quiet,
         cwd=os.getcwd(),
@@ -420,7 +433,12 @@ def _main(argv: List[str]) -> int:
 
     if not opts.quiet and opts.fmt != "json":
         target = f"-m {opts.module}" if opts.module else opts.script
-        what = "all calls" if opts.all_functions else "calls under " + ", ".join(matcher.dirs)
+        if opts.all_functions:
+            what = "all calls"
+        elif opts.allowed_dirs:
+            what = "calls under " + ", ".join(matcher.dirs)
+        else:
+            what = "user code"
         print(
             "callwatch: filter=%s, watching %s in %s" % (filter_name, what, target),
             flush=True,
