@@ -1,6 +1,8 @@
 # callwatch
 
-启动一个 Python 程序，记录真正执行到的调用栈。默认只记录用户代码（不在标准库、`site-packages` 或 callwatch 自身），并跳过 user-code 帧超过 32 的栈；`--allowed-dirs` 只记录指定目录下的函数调用；`--all` 记录每一次 Python 调用。三个过滤器（python / c_portable / c_native）共用同一个回调，负责判断“这个栈见过没有”；回调只在新栈出现时构造并记录一次。
+启动一个 Python 程序，记录真正执行到的调用栈。
+
+默认只记录用户代码：代码对象所在文件不在标准库、`site-packages` 或 callwatch 自身目录；user-code 帧超过 32 的栈整条跳过。范围怎么改、过滤器怎么选，分别见「记录范围」和「过滤器」。
 
 ## 用法
 
@@ -43,6 +45,24 @@ python3 -m callwatch --all --filter=c_native demo/app.py
 ```
 
 选项写在脚本名或 `-m` 之前；脚本名之后的参数原样传给脚本，不参与 callwatch 的解析。
+
+## 记录范围
+
+默认范围是 **user-code**（用户代码）：记录代码对象所在文件不在标准库、`site-packages` / `dist-packages` 或 callwatch 自身目录的调用。排除路径在启动时从 `sysconfig` 和 `site` 自动算出，用户不需要提供目录。装在 `site-packages` 里的自有包默认不算 user-code；用 `--allowed-dirs` 指过去或 `--all` 即可。
+
+`--allowed-dirs` 换成显式的目录范围：只记录代码对象定义在这些目录下的调用。值是一组绝对路径，用 `:` 分隔：
+
+```
+python3 -m callwatch --allowed-dirs=/repo/a:/repo/b script.py
+```
+
+匹配的是被调用函数所在文件的绝对路径，不是调用点的位置。目录边界按路径分隔符判断：`/repo/a` 匹配 `/repo/a/x.py`，不匹配 `/repo/ab/x.py`。路径会做 `realpath`，尾部斜杠和符号链接都会被解析。可以重复给 `--allowed-dirs`，取并集；每一项都必须是绝对路径。
+
+不存在或拼错的目录不会单独报错，只是里面的函数不会命中；需要“必须有命中”时用 `--strict`。
+
+默认还会跳过包含超过 32 个 user-code 帧的栈：`--max-user-code-stack-length 32`。这个上限只数 user-code 帧，非 user-code 帧不计入；超过时整条不记录。要保留深栈就把它调大，`-1` 表示不限。
+
+`--all` 关闭范围过滤，记录每一次调用，包括标准库和第三方库；它不能和 `--allowed-dirs` 同用。没有 glob、`@FILE`、逗号分隔这些写法，也没有排除项。
 
 ## 过滤器（filter）
 
@@ -275,24 +295,6 @@ callwatch: 4 unique stack(s), 4 hit(s), 15 traced call(s)
 | `source` | string 或 null | `-s` 时是源码行，最多 200 个字符，取不到时为 `null`；没有 `-s` 时始终为 `null` |
 
 JSON 模式下 callwatch 自己不打印横幅和汇总，但被观察程序写到 stdout 的内容不会消失；需要干净的 JSON 时，只观察不向 stdout 输出的入口。
-
-## 记录范围
-
-默认范围是 **user-code**（用户代码）：记录代码对象所在文件不在标准库、`site-packages` / `dist-packages` 或 callwatch 自身目录的调用。排除路径在启动时从 `sysconfig` 和 `site` 自动算出，用户不需要提供目录。装在 `site-packages` 里的自有包默认不算 user-code；用 `--allowed-dirs` 指过去或 `--all` 即可。
-
-`--allowed-dirs` 换成显式的目录范围：只记录代码对象定义在这些目录下的调用。值是一组绝对路径，用 `:` 分隔：
-
-```
-python3 -m callwatch --allowed-dirs=/repo/a:/repo/b script.py
-```
-
-匹配的是被调用函数所在文件的绝对路径，不是调用点的位置。目录边界按路径分隔符判断：`/repo/a` 匹配 `/repo/a/x.py`，不匹配 `/repo/ab/x.py`。路径会做 `realpath`，尾部斜杠和符号链接都会被解析。可以重复给 `--allowed-dirs`，取并集；每一项都必须是绝对路径。
-
-不存在或拼错的目录不会单独报错，只是里面的函数不会命中；需要“必须有命中”时用 `--strict`。
-
-默认还会跳过包含超过 32 个 user-code 帧的栈：`--max-user-code-stack-length 32`。这个上限只数 user-code 帧，非 user-code 帧不计入；超过时整条不记录。要保留深栈就把它调大，`-1` 表示不限。
-
-`--all` 关闭范围过滤，记录每一次调用，包括标准库和第三方库；它不能和 `--allowed-dirs` 同用。没有 glob、`@FILE`、逗号分隔这些写法，也没有排除项。
 
 ## 选项
 
