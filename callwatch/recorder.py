@@ -77,6 +77,21 @@ class Hit:
         }
 
 
+def _legacy_qualname(frame):
+    """Best-effort method identity on Python 3.9/3.10 without co_qualname."""
+    code = frame.f_code
+    if code.co_argcount and code.co_varnames[0] in ("self", "cls"):
+        obj = frame.f_locals.get(code.co_varnames[0])
+        cls = obj if isinstance(obj, type) else type(obj)
+        for base in cls.__mro__:
+            method = vars(base).get(code.co_name)
+            if isinstance(method, classmethod):
+                method = method.__func__
+            if isinstance(method, type(_legacy_qualname)) and method.__code__ is code:
+                return method.__qualname__
+    return code.co_name
+
+
 class Recorder:
     """Install a profile hook and collect stacks that hit the selectors."""
 
@@ -150,14 +165,16 @@ class Recorder:
         get_profile = getattr(threading, "getprofile", None)
         self._prev_thread_profile = get_profile() if get_profile is not None else None
         # Install the thread hook first so this very call is not recorded.
-        threading.setprofile(self._hook)
+        self._callback = self._hook
+        threading.setprofile(self._callback)
         self._prev_profile = sys.getprofile()
-        sys.setprofile(self._hook)
+        sys.setprofile(self._callback)
 
     def _stop_python_filter(self) -> None:
-        if sys.getprofile() is self._hook:
+        if sys.getprofile() is self._callback:
             sys.setprofile(self._prev_profile)
         threading.setprofile(self._prev_thread_profile)
+        self._callback = None
         if self.dedupe:
             for hit in self.hits:
                 hit.count = self._key_counts.get(hit.key, hit.count)
@@ -309,7 +326,7 @@ class Recorder:
                     "callwatch: internal error, tracing disabled: %r\n" % (exc,)
                 )
         previous = self._prev_profile
-        if previous is not None and previous is not self._hook:
+        if previous is not None and previous is not self._callback:
             try:
                 previous(frame, event, arg)
             except Exception:
@@ -399,7 +416,7 @@ class Recorder:
         filename = code.co_filename
         module = frame.f_globals.get("__name__") or ""
         line = frame.f_lineno
-        qualname = getattr(code, "co_qualname", None) or code.co_name
+        qualname = getattr(code, "co_qualname", None) or _legacy_qualname(frame)
         key = (filename, line, module, qualname)
         cached = self._frame_cache.get(key)
         if cached is not None:

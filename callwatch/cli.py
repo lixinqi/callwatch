@@ -33,6 +33,12 @@ what to record:
       --all            record every call, including the standard library and
                        third-party packages (default: user code only)
 
+execution timeline (JSON, Python filter, one event per call segment):
+      --timing         record duration, self time, parent IDs and execution order
+      --metadata       also summarize argument and result types (implies --timing)
+      --pytorch        include tensor metadata and module paths (implies --metadata)
+      --operators      include GEMM and SDPA logical work (implies --pytorch)
+
 what to show:
   -f, --format FORMAT  text (default), oneline, json
   -o, --output FILE    write callwatch output to FILE (default: stdout)
@@ -85,6 +91,10 @@ class Options:
     script_args: List[str] = field(default_factory=list)
     show_help: bool = False
     show_version: bool = False
+    timing: bool = False
+    metadata: bool = False
+    pytorch: bool = False
+    operators: bool = False
 
 
 def _value(argv: List[str], index: int, option: str) -> str:
@@ -142,6 +152,13 @@ def parse_args(argv: List[str]) -> Options:
             continue
         if token in ("-s", "--source"):
             opts.source = True
+            index += 1
+            continue
+        if token in ("--timing", "--metadata", "--pytorch", "--operators"):
+            opts.timing = True
+            opts.metadata |= token != "--timing"
+            opts.pytorch |= token in ("--pytorch", "--operators")
+            opts.operators |= token == "--operators"
             index += 1
             continue
         if token == "--no-dedupe":
@@ -268,6 +285,13 @@ def _validate(opts: Options) -> None:
         raise UsageError(
             f"unknown --filter {opts.filter_name!r}; use auto, python, c_portable or c_native"
         )
+    if opts.timing:
+        if opts.filter_name not in ("auto", "python"):
+            raise UsageError("timelines require --filter=python")
+        if opts.fmt not in ("text", "json") or opts.source:
+            raise UsageError("timelines use JSON without source")
+        opts.fmt = "json"
+        opts.filter_name = "python"
     if opts.all_functions:
         if opts.allowed_dirs:
             raise UsageError("--all records every call and cannot be combined with --allowed-dirs")
@@ -427,6 +451,19 @@ def _main(argv: List[str]) -> int:
     except UsageError as exc:
         print(f"callwatch: {exc}", file=sys.stderr)
         return 2
+    recorder_type = Recorder
+    extra = {}
+    if opts.timing:
+        from .timeline import Timeline
+        recorder_type = Timeline
+        extra["metadata"] = opts.metadata
+        if opts.pytorch:
+            try:
+                from .pytorch import TorchPlugin
+            except ImportError as exc:
+                print(f"callwatch: install callwatch[pytorch] for tensor tracing: {exc}", file=sys.stderr)
+                return 2
+            extra["plugins"] = [TorchPlugin(operators=opts.operators)]
     output_handle = None
     stream = sys.stdout
     if opts.output:
@@ -441,7 +478,7 @@ def _main(argv: List[str]) -> int:
         stream = output_handle
 
     try:
-        recorder = Recorder(
+        recorder = recorder_type(
             matcher,
             fmt=opts.fmt,
             dedupe=opts.dedupe,
@@ -454,6 +491,7 @@ def _main(argv: List[str]) -> int:
             filter=filter_name,
             full=opts.all_functions,
             stream=stream,
+            **extra,
         )
 
         if not opts.quiet and opts.fmt != "json":

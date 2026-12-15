@@ -4,6 +4,58 @@
 
 默认只记录用户代码：代码对象所在文件不在标准库、`site-packages` 或 callwatch 自身目录；user-code 帧超过 32 的栈整条跳过。范围怎么改、过滤器怎么选，分别见「记录范围」和「过滤器」。
 
+## 函数计时与执行时序
+
+以下四个开关逐级增加采集内容，任选一个即可。不开启时沿用原来的调用栈和 `callwatch/1` 输出。建议使用 `-o` 将探针输出与被测程序的 stdout 分开。
+
+```bash
+python -m callwatch --timing -o timing.json demo/app.py
+python -m callwatch --metadata -o args.json demo/app.py
+python -m callwatch.trace timing.json timing.trace.json
+```
+
+- `--timing` 输出每次 Python 调用的起止时间、父事件、线程和可用的 asyncio 任务标识，另按函数汇总。转换产生的 Chrome Trace JSON 可在本地兼容查看器中打开，按线程查看时间线。
+- `--metadata` 额外记录输入和返回值的类型。仅遍历内建 list、tuple、dict 的前 8 个元素，最多 2 层。字符串和字节仅记录长度，不记录字典键、原始数值或对象 repr。
+- `--pytorch` 额外记录 Tensor 的 shape、dtype、stride、device、logical_bytes 和 Module 实例路径。自动注册匹配的 forward 所属模块树，包含已注册子模块的 forward，即使其定义在第三方目录。使用 API 时直接传入完整模型，可获得相对模型根节点的路径。共享模块保留所有候选路径。
+- `--operators` 启用 PyTorch eager 算子采集，记录每个支持的算子的输入元数据和推导的逻辑工作量。PyTorch 相关两种模式需要可选依赖。安装和运行示例见下方。
+
+```bash
+python -m pip install -e '.[pytorch]'
+python -m callwatch --operators --allowed-dirs="$PWD/benchmarks/inputs" -o ops.json benchmarks/run_model.py
+python benchmarks/example.py forward.json
+python -m callwatch.trace forward.json forward.trace.json
+```
+
+[example.py](benchmarks/example.py) 只在预热结束后观测一次前向，校验输出与未采集时完全相同。对于长时间运行的服务，建议使用下方 API 缩小采集窗口。
+
+### 如何解读时序
+
+独立的 `callwatch/timeline-1` 格式使用 Python profile 钩子。当前的 C 过滤器只提供栈入口，显式指定 C 过滤器会报错。时序模式不去重，`--max-hits` 限制事件数，`--max-user-code-stack-length` 限制当前线程命中的嵌套深度。事件在内存中保留至输出。检查 `stats.suppressed`、`stats.errors` 和 `stats.incomplete` 后再进行对比。
+
+- `events` 按采集入口顺序编号，`parent_id` 指向同线程最近的已记录父事件。跨线程可按 `start_ns` 对齐，时间先后不能证明队列依赖。协程和生成器按每次进入到挂起或退出分别计时，挂起期间不计入该段。Python profile 对异常退出和返回 None 均可能给出 None，不据此判断成功。
+- `start_ns`、`end_ns` 使用主机单调时钟。相对时间为 `start_ns - origin_ns`。事件的 `duration_ns` 包含子调用，`self_ns` 扣除直接记录到的子事件耗时，仍含未观测的调用、等待和部分采集开销。停止时仍未返回的事件不纳入汇总。`summary` 按目标函数累计各段，嵌套和递归的 inclusive 时间不能直接相加当作总时延。
+- `pid` 在报告顶层，`thread_id` 为原生线程 ID。默认追踪启动线程及之后通过 threading 创建的线程。已有线程池及独立工作进程须在其内部启用采集。树内实例 ID 与任务 ID 只在对象生命周期内有效。跨运行比较时使用模块路径和调用上下文。
+- `operators` 归属于执行它的最近已记录 Python 事件。矩阵乘覆盖 ATen mm、addmm、bmm、baddbmm 的默认重载，按乘加 2 FLOPs 计。Attention 覆盖 PyTorch 函数式 SDPA，计 QK 和 PV 两次核心矩阵乘，避免重复计入内部 bmm。有掩码或因果约束时保留稠密参考值并将有效工作量置为 null。未捕获的算子不自动记作零。自定义融合、编译图、CUDA Graph 回放和设备 Kernel 需要单独验证覆盖面。
+- 逻辑字节数为张量元素数乘元素大小，不代表显存占用或实际访存。函数时间是开启观测后的主机耗时，未进行 CUDA 同步或设备计时。采集程序不会读取 Tensor 数值。性能比较应另做无探针实测，见[实验与逐轮结果](benchmarks/README.md)。
+
+### 自定义插件
+
+```python
+from callwatch.matcher import DirectoryMatcher
+from callwatch.timeline import Plugin, Timeline
+
+class Phase(Plugin):
+    def on_call(self, frame, event):
+        event["phase"] = "verification"
+
+with Timeline(DirectoryMatcher(["/absolute/project"]), metadata=True, plugins=[Phase()]) as trace:
+    run_request()
+
+report = trace.as_dict()
+```
+
+插件可覆盖 `describe(value)`、`on_call(frame, event)`、`on_return(result, event)`，以及采集窗口的 `recording(timeline)` 上下文。字段仅使用可 JSON 序列化的摘要，避免保存原始对象、修改时序字段或触发同步。框架无关部分见 [timeline.py](callwatch/timeline.py)，PyTorch 适配和计算公式分别位于 [pytorch](callwatch/pytorch/) 与 [operators](callwatch/operators/)。
+
 ## 用法
 
 默认记录用户代码，不需要指定目录：

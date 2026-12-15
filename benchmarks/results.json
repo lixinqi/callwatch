@@ -1,0 +1,515 @@
+{
+  "repeats": 7,
+  "calls": 200000,
+  "forwards": 50,
+  "modes": {
+    "off": {
+      "environment": {
+        "python": "3.12.14",
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "torch": "2.15.0"
+      },
+      "filter": null,
+      "cases": {
+        "miss": {
+          "median_ms": 6.836417,
+          "samples_ms": [
+            6.767459,
+            7.129,
+            6.836417,
+            6.810375,
+            6.892875,
+            6.875042,
+            6.727292
+          ],
+          "json_ms": 0,
+          "json_bytes": 0,
+          "checksum": "50112",
+          "recorded": 0,
+          "ratio": 1.0
+        },
+        "hit": {
+          "median_ms": 6.844084,
+          "samples_ms": [
+            6.930334,
+            6.763625,
+            6.613458,
+            6.88975,
+            6.7295,
+            6.844084,
+            6.845375
+          ],
+          "json_ms": 0,
+          "json_bytes": 0,
+          "checksum": "50112",
+          "recorded": 0,
+          "ratio": 1.0
+        },
+        "torch": {
+          "median_ms": 34.298042,
+          "samples_ms": [
+            34.27875,
+            34.267667,
+            34.197959,
+            34.508791,
+            34.298042,
+            34.511417,
+            34.522417
+          ],
+          "json_ms": 0,
+          "json_bytes": 0,
+          "checksum": "383c538ed1a8c49ee832781448af1a06a4b077df5b7f6ce85ceb288edeaf812e",
+          "recorded": 0,
+          "ratio": 1.0
+        }
+      }
+    },
+    "old-auto": {
+      "environment": {
+        "python": "3.12.14",
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "torch": "2.15.0"
+      },
+      "filter": "c_native",
+      "cases": {
+        "miss": {
+          "median_ms": 9.151292,
+          "samples_ms": [
+            9.151292,
+            8.99975,
+            9.015958,
+            9.172166,
+            9.070542,
+            9.189,
+            9.307209
+          ],
+          "json_ms": 0.110458,
+          "json_bytes": 299,
+          "checksum": "50112",
+          "recorded": 0,
+          "ratio": 1.3386093914399897
+        },
+        "hit": {
+          "median_ms": 9.693292,
+          "samples_ms": [
+            9.693292,
+            9.67675,
+            9.720208,
+            9.878666,
+            9.671791,
+            9.675375,
+            9.750833
+          ],
+          "json_ms": 0.178334,
+          "json_bytes": 4013,
+          "checksum": "50112",
+          "recorded": 2,
+          "ratio": 1.4163023130633698
+        },
+        "torch": {
+          "median_ms": 34.288667,
+          "samples_ms": [
+            35.286917,
+            35.469042,
+            34.27875,
+            34.369417,
+            34.288667,
+            34.283667,
+            34.275958
+          ],
+          "json_ms": 0.23375,
+          "json_bytes": 6730,
+          "checksum": "383c538ed1a8c49ee832781448af1a06a4b077df5b7f6ce85ceb288edeaf812e",
+          "recorded": 2,
+          "ratio": 0.9997266607813937
+        }
+      }
+    },
+    "new-auto": {
+      "environment": {
+        "python": "3.12.14",
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "torch": "2.15.0"
+      },
+      "filter": "c_native",
+      "cases": {
+        "miss": {
+          "median_ms": 9.237083,
+          "samples_ms": [
+            9.387458,
+            9.207375,
+            9.128666,
+            9.326916,
+            9.431125,
+            9.1965,
+            9.237083
+          ],
+          "json_ms": 0.075666,
+          "json_bytes": 299,
+          "checksum": "50112",
+          "recorded": 0,
+          "ratio": 1.3511585089089797
+        },
+        "hit": {
+          "median_ms": 9.852375,
+          "samples_ms": [
+            9.87625,
+            9.841958,
+            10.04025,
+            10.054792,
+            9.852375,
+            9.756666,
+            9.616583
+          ],
+          "json_ms": 0.184875,
+          "json_bytes": 4013,
+          "checksum": "50112",
+          "recorded": 2,
+          "ratio": 1.4395461832438061
+        },
+        "torch": {
+          "median_ms": 34.436292,
+          "samples_ms": [
+            34.5415,
+            34.419333,
+            34.436292,
+            34.357,
+            34.608084,
+            34.676917,
+            34.362875
+          ],
+          "json_ms": 0.209125,
+          "json_bytes": 6730,
+          "checksum": "383c538ed1a8c49ee832781448af1a06a4b077df5b7f6ce85ceb288edeaf812e",
+          "recorded": 2,
+          "ratio": 1.0040308423437116
+        }
+      }
+    },
+    "old-python": {
+      "environment": {
+        "python": "3.12.14",
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "torch": "2.15.0"
+      },
+      "filter": "python",
+      "cases": {
+        "miss": {
+          "median_ms": 46.500459,
+          "samples_ms": [
+            46.185667,
+            46.5305,
+            46.480875,
+            46.500459,
+            46.365833,
+            46.651459,
+            46.651292
+          ],
+          "json_ms": 0.091375,
+          "json_bytes": 297,
+          "checksum": "50112",
+          "recorded": 0,
+          "ratio": 6.801875748656058
+        },
+        "hit": {
+          "median_ms": 433.074959,
+          "samples_ms": [
+            430.676708,
+            433.8815,
+            433.074959,
+            432.770959,
+            431.662042,
+            433.490542,
+            433.739167
+          ],
+          "json_ms": 0.227667,
+          "json_bytes": 4011,
+          "checksum": "50112",
+          "recorded": 2,
+          "ratio": 63.2772711439544
+        },
+        "torch": {
+          "median_ms": 36.307916,
+          "samples_ms": [
+            36.296375,
+            36.43425,
+            36.307916,
+            36.654375,
+            36.497291,
+            36.280625,
+            36.289667
+          ],
+          "json_ms": 0.235625,
+          "json_bytes": 6728,
+          "checksum": "383c538ed1a8c49ee832781448af1a06a4b077df5b7f6ce85ceb288edeaf812e",
+          "recorded": 2,
+          "ratio": 1.0586002547900546
+        }
+      }
+    },
+    "new-python": {
+      "environment": {
+        "python": "3.12.14",
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "torch": "2.15.0"
+      },
+      "filter": "python",
+      "cases": {
+        "miss": {
+          "median_ms": 48.065458,
+          "samples_ms": [
+            48.178209,
+            47.799,
+            48.065458,
+            47.707291,
+            48.082333,
+            47.354167,
+            48.568
+          ],
+          "json_ms": 0.105875,
+          "json_bytes": 297,
+          "checksum": "50112",
+          "recorded": 0,
+          "ratio": 7.030796687797131
+        },
+        "hit": {
+          "median_ms": 438.939917,
+          "samples_ms": [
+            435.900833,
+            441.252,
+            448.080291,
+            439.801458,
+            438.939917,
+            434.468458,
+            436.420708
+          ],
+          "json_ms": 0.17025,
+          "json_bytes": 4011,
+          "checksum": "50112",
+          "recorded": 2,
+          "ratio": 64.13420948661647
+        },
+        "torch": {
+          "median_ms": 37.535958,
+          "samples_ms": [
+            37.228166,
+            37.539209,
+            37.267917,
+            37.278209,
+            38.71025,
+            37.611083,
+            37.535958
+          ],
+          "json_ms": 0.200958,
+          "json_bytes": 6728,
+          "checksum": "383c538ed1a8c49ee832781448af1a06a4b077df5b7f6ce85ceb288edeaf812e",
+          "recorded": 2,
+          "ratio": 1.0944052724642415
+        }
+      }
+    },
+    "old-every": {
+      "environment": {
+        "python": "3.12.14",
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "torch": "2.15.0"
+      },
+      "filter": "python",
+      "cases": {
+        "torch": {
+          "median_ms": 37.176125,
+          "samples_ms": [
+            36.089792,
+            35.979583,
+            36.5225,
+            37.749292,
+            37.560708,
+            37.470166,
+            37.176125
+          ],
+          "json_ms": 12.343,
+          "json_bytes": 895290,
+          "checksum": "383c538ed1a8c49ee832781448af1a06a4b077df5b7f6ce85ceb288edeaf812e",
+          "recorded": 250,
+          "ratio": 1.0839139155523805
+        }
+      }
+    },
+    "timing": {
+      "environment": {
+        "python": "3.12.14",
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "torch": "2.15.0"
+      },
+      "filter": "python",
+      "cases": {
+        "miss": {
+          "median_ms": 80.15025,
+          "samples_ms": [
+            80.15025,
+            80.058,
+            80.38675,
+            80.213125,
+            80.218334,
+            79.691667,
+            79.356875
+          ],
+          "json_ms": 0.072708,
+          "json_bytes": 226,
+          "checksum": "50112",
+          "recorded": 0,
+          "ratio": 11.724014202176374
+        },
+        "hit": {
+          "median_ms": 251.852084,
+          "samples_ms": [
+            252.507125,
+            249.79475,
+            251.289209,
+            251.639625,
+            254.986042,
+            251.852084,
+            252.372
+          ],
+          "json_ms": 163.840125,
+          "json_bytes": 56290661,
+          "checksum": "50112",
+          "recorded": 200001,
+          "ratio": 36.798508609771595
+        },
+        "torch": {
+          "median_ms": 36.384875,
+          "samples_ms": [
+            36.747,
+            36.665416,
+            36.423,
+            36.361791,
+            36.323458,
+            36.354333,
+            36.384875
+          ],
+          "json_ms": 0.325875,
+          "json_bytes": 75797,
+          "checksum": "383c538ed1a8c49ee832781448af1a06a4b077df5b7f6ce85ceb288edeaf812e",
+          "recorded": 250,
+          "ratio": 1.0608440855020236
+        }
+      }
+    },
+    "metadata": {
+      "environment": {
+        "python": "3.12.14",
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "torch": "2.15.0"
+      },
+      "filter": "python",
+      "cases": {
+        "miss": {
+          "median_ms": 79.96975,
+          "samples_ms": [
+            81.843958,
+            80.645708,
+            79.724834,
+            80.953917,
+            79.96975,
+            79.090084,
+            78.519833
+          ],
+          "json_ms": 0.107958,
+          "json_bytes": 226,
+          "checksum": "50112",
+          "recorded": 0,
+          "ratio": 11.697611482740156
+        },
+        "hit": {
+          "median_ms": 563.419125,
+          "samples_ms": [
+            559.099083,
+            563.419125,
+            571.802167,
+            566.709208,
+            573.272416,
+            558.280459,
+            560.074375
+          ],
+          "json_ms": 210.950541,
+          "json_bytes": 67091003,
+          "checksum": "50112",
+          "recorded": 200001,
+          "ratio": 82.32206457430974
+        },
+        "torch": {
+          "median_ms": 36.852125,
+          "samples_ms": [
+            36.852125,
+            37.025375,
+            36.426791,
+            37.019166,
+            36.803417,
+            36.612125,
+            36.922166
+          ],
+          "json_ms": 0.436791,
+          "json_bytes": 96898,
+          "checksum": "383c538ed1a8c49ee832781448af1a06a4b077df5b7f6ce85ceb288edeaf812e",
+          "recorded": 250,
+          "ratio": 1.074467312157353
+        }
+      }
+    },
+    "pytorch": {
+      "environment": {
+        "python": "3.12.14",
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "torch": "2.15.0"
+      },
+      "filter": "python",
+      "cases": {
+        "torch": {
+          "median_ms": 38.868375,
+          "samples_ms": [
+            39.2465,
+            38.868375,
+            38.917708,
+            38.731083,
+            38.925,
+            38.743709,
+            38.84825
+          ],
+          "json_ms": 1.745167,
+          "json_bytes": 459029,
+          "checksum": "383c538ed1a8c49ee832781448af1a06a4b077df5b7f6ce85ceb288edeaf812e",
+          "recorded": 650,
+          "ratio": 1.1332534667722431
+        }
+      }
+    },
+    "operators": {
+      "environment": {
+        "python": "3.12.14",
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "torch": "2.15.0"
+      },
+      "filter": "python",
+      "cases": {
+        "torch": {
+          "median_ms": 74.265292,
+          "samples_ms": [
+            75.64325,
+            75.408,
+            74.265292,
+            74.262625,
+            73.810584,
+            74.692916,
+            74.105583
+          ],
+          "json_ms": 3.314584,
+          "json_bytes": 753709,
+          "checksum": "383c538ed1a8c49ee832781448af1a06a4b077df5b7f6ce85ceb288edeaf812e",
+          "recorded": 650,
+          "ratio": 2.1652924677157954
+        }
+      }
+    }
+  }
+}

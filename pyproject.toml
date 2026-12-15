@@ -13,5 +13,8 @@ license = { text = "MIT" }
 [project.scripts]
 callwatch = "callwatch.cli:main"
 
-[tool.setuptools]
-packages = ["callwatch"]
+[project.optional-dependencies]
+pytorch = ["torch>=2.2"]
+
+[tool.setuptools.packages.find]
+include = ["callwatch", "callwatch.*"]
