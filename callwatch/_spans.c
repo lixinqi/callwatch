@@ -1,4 +1,4 @@
-/* Compact buffer for sys.monitoring local events on GIL-enabled CPython.
+/* Compact buffer for global and local sys.monitoring events on GIL-enabled CPython.
  * Only opaque code IDs are stored. Python retains the selected code objects
  * until decoding, and owns callback registration and source locations. */
 #define PY_SSIZE_T_CLEAN
@@ -20,8 +20,18 @@ typedef struct Thread {
     struct Thread *next;
 } Thread;
 
+/* Cache by identity. The Python selector owns strong references to every
+ * accepted code until decoding. Cache entries also retain rejected codes. */
+#define CACHE_SIZE 1024
+typedef struct {
+    PyObject *code;
+    int enabled;
+} Decision;
+
 typedef struct {
     PyObject_HEAD
+    PyObject *selector;
+    Decision *cache;
     Span *rows;
     Thread *threads;
     Py_ssize_t size, capacity, limit, depth, suppressed, cursor;
@@ -57,10 +67,29 @@ static Thread *get_thread(Buffer *b) {
     return t;
 }
 
+/* A cache miss consults Python once per code object, not per event.
+ * The local path bypasses filtering entirely. */
+static int accepts(Buffer *b, PyObject *code) {
+    if (!b->selector) return 1;
+    Decision *slot = &b->cache[((uintptr_t)code >> 5) % CACHE_SIZE];
+    if (slot->code == code) return slot->enabled;
+    PyObject *result = PyObject_CallOneArg(b->selector, code);
+    if (!result) {
+        PyErr_Clear();
+        b->failed = 1;
+        return 0;
+    }
+    int enabled = result == Py_True;
+    Py_DECREF(result);
+    Py_XSETREF(slot->code, Py_NewRef(code));
+    slot->enabled = enabled;
+    return enabled;
+}
+
 /* IDs and parent links are one-based, zero means no parent. On allocation
  * failure stop collecting and report the failure outside the traced code. */
 static PyObject *begin(Buffer *b, PyObject *const *args, Py_ssize_t n) {
-    if (b->failed || !n) Py_RETURN_NONE;
+    if (b->failed || !n || !accepts(b, args[0])) Py_RETURN_NONE;
     Thread *t = get_thread(b);
     if (!t) Py_RETURN_NONE;
     if ((b->limit && b->size >= b->limit) || t->depth == b->depth) {
@@ -93,7 +122,7 @@ static PyObject *begin(Buffer *b, PyObject *const *args, Py_ssize_t n) {
 }
 
 static PyObject *end(Buffer *b, PyObject *const *args, Py_ssize_t n) {
-    if (b->failed || !n) Py_RETURN_NONE;
+    if (b->failed || !n || !accepts(b, args[0])) Py_RETURN_NONE;
     Thread *t = get_thread(b);
     if (!t) Py_RETURN_NONE;
     if (t->skipped) { t->skipped--; Py_RETURN_NONE; }
@@ -105,6 +134,12 @@ static PyObject *end(Buffer *b, PyObject *const *args, Py_ssize_t n) {
     t->top = row->parent;
     t->depth--;
     Py_RETURN_NONE;
+}
+
+/* Only the optional metadata adapter asks for an event ID. */
+static PyObject *current(Buffer *b, PyObject *unused) {
+    Thread *t = get_thread(b);
+    return PyLong_FromSsize_t(t && !t->skipped && !b->failed ? t->top : 0);
 }
 
 static PyObject *stats(Buffer *b, PyObject *unused) {
@@ -126,6 +161,11 @@ static void destroy(PyObject *obj) {
         b->threads = t->next;
         PyMem_Free(t);
     }
+    Py_XDECREF(b->selector);
+    if (b->cache) {
+        for (int i = 0; i < CACHE_SIZE; i++) Py_XDECREF(b->cache[i].code);
+        PyMem_Free(b->cache);
+    }
     PyMem_Free(b->rows);
     Py_TYPE(obj)->tp_free(obj);
 }
@@ -133,13 +173,19 @@ static void destroy(PyObject *obj) {
 static PyObject *create(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
     Py_ssize_t limit, depth;
     int timed;
-    if (!PyArg_ParseTuple(args, "nnp", &limit, &depth, &timed)) return NULL;
+    PyObject *selector = Py_None;
+    if (!PyArg_ParseTuple(args, "nnp|O", &limit, &depth, &timed, &selector)) return NULL;
     if (limit < 0 || depth < -1 || !depth) {
         PyErr_SetString(PyExc_ValueError, "invalid event limit or depth");
         return NULL;
     }
     Buffer *b = (Buffer *)type->tp_alloc(type, 0);
     if (b) { b->limit = limit; b->depth = depth; b->timed = timed; }
+    if (b && selector != Py_None) {
+        b->cache = PyMem_Calloc(CACHE_SIZE, sizeof(Decision));
+        if (!b->cache) { Py_DECREF(b); return PyErr_NoMemory(); }
+        b->selector = Py_NewRef(selector);
+    }
     return (PyObject *)b;
 }
 
@@ -147,6 +193,7 @@ static PyMethodDef methods[] = {
     {"begin", (PyCFunction)begin, METH_FASTCALL, NULL},
     {"end", (PyCFunction)end, METH_FASTCALL, NULL},
     {"origin", (PyCFunction)origin, METH_NOARGS, NULL},
+    {"current", (PyCFunction)current, METH_NOARGS, NULL},
     {"stats", (PyCFunction)stats, METH_NOARGS, NULL},
     {NULL}
 };

@@ -4,7 +4,20 @@
 
 默认只记录用户代码：代码对象所在文件不在标准库、`site-packages` 或 callwatch 自身目录；user-code 帧超过 32 的栈整条跳过。范围怎么改、过滤器怎么选，分别见「记录范围」和「过滤器」。
 
-## 用装饰器定向计时
+## 用 `--watched` 采集函数耗时与顺序
+
+不加时序选项时，沿用原有的去重调用栈和 `callwatch/1` 输出。加上 `--watched` 后，每次进入和恢复执行都生成独立事件。输出使用 JSON，推荐用 `-o` 与程序输出分开。
+
+| 目标 | 命令 |
+|---|---|
+| 自动选择范围 | `python -m callwatch --watched -o events.json app.py` |
+| 忽略标记，强制全量 | `python -m callwatch --watched --all -o all.json app.py` |
+| 限定源文件目录 | `python -m callwatch --watched --allowed-dirs="$PWD/src" -o src.json app.py` |
+| 仅记录顺序和嵌套关系 | `python -m callwatch --sequence -o order.json app.py` |
+
+**自动范围**　没有标记时监控全部 Python 函数，包括标准库和第三方依赖。默认排除 Callwatch 自身和导入引导帧。首次执行 `@watch` 或 `watch(fn)` 后，仅保留登记后的标记函数，清除之前的临时事件并重置计数和上限。建议在程序入口先完成登记，再启动任务。只标记但没有实际调用时结果为空。显式 `--all` 和 `--allowed-dirs` 优先于自动范围，二者互斥。全量模式可能产生大量事件，特别是导入大型依赖时。
+
+### 标记函数
 
 在要分析的 Python 函数上加一行 `@watch`。它登记代码对象并返回原函数，不增加包装调用。也可以在程序入口使用 `watch(SomeClass.forward)` 登记已导入的方法，无需修改依赖库。只登记、未启动采集时不会安装探针。
 
@@ -25,8 +38,8 @@ forward(100)
 保存为 `example.py`，用以下命令分别查看耗时与顺序。
 
 ```bash
-python -m callwatch --watched --strict -o timing.json example.py
-python -m callwatch.trace timing.json timing.trace.json
+python -m callwatch --watched --strict -o events.json example.py
+python -m callwatch.trace events.json events.trace.json
 python -m callwatch --sequence -o sequence.json example.py
 ```
 
@@ -43,30 +56,24 @@ for name, row in sorted(summary.items(), key=lambda item: -item[1]["self_ns"]):
     print(name, row["calls"], row["self_ns"] / 1e6, "ms")
 ```
 
-- `--watched` 输出 `callwatch/timeline-1`，包含文件、定义行号、线程、最近已记录父事件、起止时间与自身耗时。为降低开销，不获取调用方行号或 asyncio 任务 ID。协程和生成器每次恢复单独计一段。事件在停止时转换为 Python 字典。
-- `--sequence` 等价于 `WatchedTimeline(sequence=True)`，输出 `callwatch/sequence-1`。只记录标记函数的入口顺序、嵌套关系及次数，不为每次调用读取时钟。该格式不支持按时间轴导出。
-- 两种模式均按代码对象选取，同一函数的多个实例或共享代码的闭包会一起命中。带包装装饰器时建议把 `@watch` 放在紧挨函数定义的位置。只支持 Python 函数或方法。没有命中时可通过 `--strict` 获得退出码 3。用 `--max-hits` 约束记录量，超限事件计入 `stats.suppressed`。`stats.calls` 在这两个模式中仅统计被标记的调用。
-- Python 3.12+ 通过 `sys.monitoring` 对标记函数开启局部监听，异常展开和生成器 throw 事件需要全局监听后筛选。支持原生扩展的 POSIX CPython 环境默认使用 `local_c`，扩展未构建或指定 `--filter=python` 时使用 `local_python`。缺少 monitoring 或工具槽位占用时回退到 `profile`。实际后端见 JSON 的 `backend`。旧版 Python 的回退仅覆盖当前线程和之后新建的 threading 线程。
-- 需要发现未标记函数、解析参数或采集算子时，单独使用下方常规模式。定向采集与 `--all`、`--allowed-dirs`、`--metadata`、`--pytorch` 和 `--operators` 互斥。详见[定向采集基准](benchmarks/README.md#定向采集对照)。
+- `--watched` 输出 `callwatch/timeline-1`，包含文件、定义行号、线程、最近已记录父事件、起止时间与自身耗时。默认不读取调用方行号或 asyncio 任务 ID，可加 `--metadata` 获取。协程和生成器每次恢复单独计一段。事件在停止时转换为 Python 字典。
+- `--sequence` 等价于 `WatchedTimeline(sequence=True)`，输出 `callwatch/sequence-1`。使用相同的范围选择逻辑，记录入口顺序、嵌套关系及次数，不为每次调用读取时钟。该格式不支持按时间轴导出。
+- 标记按代码对象选取，同一函数的多个实例或共享代码的闭包会一起命中。带包装装饰器时建议把 `@watch` 放在紧挨函数定义的位置。只支持 Python 函数或方法。没有命中时可通过 `--strict` 获得退出码 3。用 `--max-hits` 约束记录量，超限事件计入 `stats.suppressed`。`stats.calls` 仅统计选定范围内的调用段。
+- Python 3.12+ 使用 `sys.monitoring`。全量和目录模式使用全局回调，标记模式使用局部回调，异常展开和生成器 throw 事件单独筛选。支持的 POSIX CPython 环境使用同一个 C 扩展缓冲区。JSON 的 `backend` 为 `global_c` 或 `local_c`。扩展未构建或指定 `--filter=python` 时回退到 `global_python` 或 `local_python`。无可用监听槽位或 Python 3.12 之前回退到 `profile`，仅覆盖启动线程和之后通过 threading 新建的线程。
 
-## 函数计时与执行时序
+### 可选采集项
 
-以下四个开关逐级增加采集内容，任选一个即可。不开启时沿用原来的调用栈和 `callwatch/1` 输出。建议使用 `-o` 将探针输出与被测程序的 stdout 分开。
+三个选项均可单独使用，会自动启用 `--watched`。也可以与 `--watched` 同时指定。纯顺序模式 `--sequence` 不采集这些信息。
 
-```bash
-python -m callwatch --timing -o timing.json demo/app.py
-python -m callwatch --metadata -o args.json demo/app.py
-python -m callwatch.trace timing.json timing.trace.json
-```
-
-- `--timing` 输出每次 Python 调用的起止时间、父事件、线程和可用的 asyncio 任务标识，另按函数汇总。转换产生的 Chrome Trace JSON 可在本地兼容查看器中打开，按线程查看时间线。
 - `--metadata` 额外记录输入和返回值的类型。仅遍历内建 list、tuple、dict 的前 8 个元素，最多 2 层。字符串和字节仅记录长度，不记录字典键、原始数值或对象 repr。
-- `--pytorch` 额外记录 Tensor 的 shape、dtype、stride、device、logical_bytes 和 Module 实例路径。自动注册匹配的 forward 所属模块树，包含已注册子模块的 forward，即使其定义在第三方目录。使用 API 时直接传入完整模型，可获得相对模型根节点的路径。共享模块保留所有候选路径。
-- `--operators` 启用 PyTorch eager 算子采集，记录每个支持的算子的输入元数据和推导的逻辑工作量。PyTorch 相关两种模式需要可选依赖。安装和运行示例见下方。
+- `--pytorch` 包含参数摘要，并记录 Tensor 的 shape、dtype、stride、device、logical_bytes 和 Module 实例路径。自动注册匹配的 forward 所属模块树，目录模式可追踪已注册的第三方子模块 forward。标记模式始终只保留标记函数。使用 API 时直接传入完整模型，可获得相对模型根节点的路径。共享模块保留所有候选路径。
+- `--operators` 启用 PyTorch eager 算子采集，记录每个支持的算子的输入元数据和推导的逻辑工作量。单开时不启用模块路径、函数参数或返回值采集。与 `--pytorch` 组合可同时记录两类数据。两者均需安装 PyTorch。部分 PyTorch 版本在算子模式初始化时加载 Dynamo，避免将其延迟导入记入被测函数。
 
 ```bash
 python -m pip install -e '.[pytorch]'
-python -m callwatch --operators --allowed-dirs="$PWD/benchmarks/inputs" -o ops.json benchmarks/run_model.py
+python -m callwatch --watched --pytorch -o tensors.json app.py
+python -m callwatch --watched --operators -o ops.json app.py
+python -m callwatch --watched --pytorch --operators --allowed-dirs="$PWD/benchmarks/inputs" -o ops.json benchmarks/run_model.py
 python benchmarks/example.py forward.json
 python -m callwatch.trace forward.json forward.trace.json
 ```
@@ -75,11 +82,11 @@ python -m callwatch.trace forward.json forward.trace.json
 
 ### 如何解读时序
 
-独立的 `callwatch/timeline-1` 格式使用 Python profile 钩子。当前的 C 过滤器只提供栈入口，显式指定 C 过滤器会报错。时序模式不去重，`--max-hits` 限制事件数，`--max-user-code-stack-length` 限制当前线程命中的嵌套深度。事件在内存中保留至输出。检查 `stats.suppressed`、`stats.errors` 和 `stats.incomplete` 后再进行对比。
+时序后端由 `--filter=auto` 自动选择。时序模式不去重，`--max-hits` 限制事件数，`--max-user-code-stack-length` 限制当前线程命中的嵌套深度（时序模式默认无限制）。事件在内存中保留至输出。检查 `stats.suppressed`、`stats.errors` 和 `stats.incomplete` 后再进行对比。
 
 - `events` 按采集入口顺序编号，`parent_id` 指向同线程最近的已记录父事件。跨线程可按 `start_ns` 对齐，时间先后不能证明队列依赖。协程和生成器按每次进入到挂起或退出分别计时，挂起期间不计入该段。Python profile 对异常退出和返回 None 均可能给出 None，不据此判断成功。
 - `start_ns`、`end_ns` 使用主机单调时钟。相对时间为 `start_ns - origin_ns`。事件的 `duration_ns` 包含子调用，`self_ns` 扣除直接记录到的子事件耗时，仍含未观测的调用、等待和部分采集开销。停止时仍未返回的事件不纳入汇总。`summary` 按目标函数累计各段，嵌套和递归的 inclusive 时间不能直接相加当作总时延。
-- `pid` 在报告顶层，`thread_id` 为原生线程 ID。默认追踪启动线程及之后通过 threading 创建的线程。已有线程池及独立工作进程须在其内部启用采集。树内实例 ID 与任务 ID 只在对象生命周期内有效。跨运行比较时使用模块路径和调用上下文。
+- `pid` 在报告顶层，`thread_id` 为原生线程 ID。独立工作进程需要在其内部启用采集。树内实例 ID 只在对象生命周期内有效。跨运行比较时使用模块路径和调用上下文。
 - `operators` 归属于执行它的最近已记录 Python 事件。矩阵乘覆盖 ATen mm、addmm、bmm、baddbmm 的默认重载，按乘加 2 FLOPs 计。Attention 覆盖 PyTorch 函数式 SDPA，计 QK 和 PV 两次核心矩阵乘，避免重复计入内部 bmm。有掩码或因果约束时保留稠密参考值并将有效工作量置为 null。未捕获的算子不自动记作零。自定义融合、编译图、CUDA Graph 回放和设备 Kernel 需要单独验证覆盖面。
 - 逻辑字节数为张量元素数乘元素大小，不代表显存占用或实际访存。函数时间是开启观测后的主机耗时，未进行 CUDA 同步或设备计时。采集程序不会读取 Tensor 数值。性能比较应另做无探针实测，见[实验与逐轮结果](benchmarks/README.md)。
 
@@ -87,19 +94,19 @@ python -m callwatch.trace forward.json forward.trace.json
 
 ```python
 from callwatch.matcher import DirectoryMatcher
-from callwatch.timeline import Plugin, Timeline
+from callwatch.watched import Plugin, WatchedTimeline
 
 class Phase(Plugin):
     def on_call(self, frame, event):
         event["phase"] = "verification"
 
-with Timeline(DirectoryMatcher(["/absolute/project"]), metadata=True, plugins=[Phase()]) as trace:
+with WatchedTimeline(DirectoryMatcher(["/absolute/project"]), metadata=True, plugins=[Phase()]) as trace:
     run_request()
 
 report = trace.as_dict()
 ```
 
-插件可覆盖 `describe(value)`、`on_call(frame, event)`、`on_return(result, event)`，以及采集窗口的 `recording(timeline)` 上下文。字段仅使用可 JSON 序列化的摘要，避免保存原始对象、修改时序字段或触发同步。框架无关部分见 [timeline.py](callwatch/timeline.py)，PyTorch 适配和计算公式分别位于 [pytorch](callwatch/pytorch/) 与 [operators](callwatch/operators/)。
+插件可覆盖 `describe(value)`、`on_call(frame, event)`、`on_return(result, event)`，以及采集窗口的 `recording(timeline)` 上下文。字段仅使用可 JSON 序列化的摘要，避免保存原始对象、修改时序字段或触发同步。框架无关部分见 [watched.py](callwatch/watched.py)，PyTorch 适配和计算公式分别位于 [pytorch](callwatch/pytorch/) 与 [operators](callwatch/operators/)。
 
 ## 用法
 

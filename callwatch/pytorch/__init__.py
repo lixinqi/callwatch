@@ -10,7 +10,7 @@ from torch.overrides import TorchFunctionMode
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from ..operators import attention, gemm
-from ..timeline import Plugin
+from ..watched import Plugin
 
 
 def tensor_info(t):
@@ -28,9 +28,10 @@ def tensor_info(t):
 class TorchPlugin(Plugin):
     """Map forward calls to named modules, optionally observe dense work."""
 
-    def __init__(self, model=None, *, operators=False):
+    def __init__(self, model=None, *, operators=False, modules=True):
         self.modules = {}
         self.operators = operators
+        self.track_modules = modules
         if model is not None:
             self.register(model)
 
@@ -46,10 +47,10 @@ class TorchPlugin(Plugin):
         return info is not None and info[0]() is module
 
     def include_forward(self, frame):
-        return self._known(frame.f_locals.get("self"))
+        return self.track_modules and self._known(frame.f_locals.get("self"))
 
     def on_call(self, frame, event):
-        if frame.f_code.co_name != "forward":
+        if not self.track_modules or frame.f_code.co_name != "forward":
             return
         module = frame.f_locals.get("self")
         if not isinstance(module, torch.nn.Module):
@@ -61,13 +62,18 @@ class TorchPlugin(Plugin):
         event["instance_id"] = id(module)
 
     def describe(self, value):
-        if isinstance(value, torch.Tensor):
+        if self.track_modules and isinstance(value, torch.Tensor):
             return tensor_info(value)
         return None
 
     @contextmanager
     def recording(self, timeline):
         if self.operators:
+            # On torch versions wrapping __torch_dispatch__, its first call
+            # lazily imports Dynamo. Keep that probe setup out of global traces.
+            if hasattr(_MatrixMode.__torch_dispatch__, "__wrapped__"):
+                from importlib import import_module
+                import_module("torch._dynamo")
             with _MatrixMode(timeline), _AttentionMode(timeline):
                 yield
         else:

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from callwatch.matcher import DirectoryMatcher
-from callwatch.timeline import Timeline
+from callwatch.watched import WatchedTimeline
 
 try:
     import torch
@@ -33,16 +33,24 @@ class TorchTests(unittest.TestCase):
         x = torch.randn(1, 2, 3, 8)
         with torch.no_grad():
             ref = model(x)
-            with Timeline(MATCH, metadata=True, plugins=[TorchPlugin(operators=True)]) as t:
+            with WatchedTimeline(
+                MATCH, metadata=True, plugins=[TorchPlugin(operators=True)]
+            ) as t:
                 result = model(x)
         self.assertTrue(torch.equal(result, ref))
         self.assertEqual(t.errors, {})
-        self.assertEqual([e["module_paths"] for e in t.events], [["<root>"], ["q"], ["k"]])
+        self.assertEqual(
+            [e["module_paths"] for e in t.events], [["<root>"], ["q"], ["k"]]
+        )
         self.assertEqual(t.events[1]["parent_id"], 1)
         self.assertEqual(t.events[0]["inputs"]["x"]["stride"], list(x.stride()))
         self.assertEqual(t.events[0]["output"]["shape"], list(result.shape))
         self.assertEqual(
-            [op["workload"]["logical_flops"] for e in t.events for op in e["operators"]],
+            [
+                op["workload"]["logical_flops"]
+                for e in t.events
+                for op in e["operators"]
+            ],
             [4 * 2 * 3 * 3 * 8, 2 * 6 * 8 * 8, 2 * 6 * 8 * 8],
         )
         json.dumps(t.as_dict())
@@ -60,7 +68,7 @@ class TorchTests(unittest.TestCase):
 
         x = torch.empty(2, 3, device="meta").T
         m = Model()
-        with Timeline(MATCH, metadata=True, plugins=[TorchPlugin(m)]) as t:
+        with WatchedTimeline(MATCH, metadata=True, plugins=[TorchPlugin(m)]) as t:
             out = m(x)
         self.assertIs(out, x)
         self.assertEqual(t.events[-1]["module_paths"], ["a", "b"])
@@ -76,7 +84,7 @@ class TorchTests(unittest.TestCase):
             )
 
         x = torch.rand(1, 1, 8, 4)
-        with Timeline(MATCH, plugins=[TorchPlugin(operators=True)]) as t:
+        with WatchedTimeline(MATCH, plugins=[TorchPlugin(operators=True)]) as t:
             masked(x)
         w = t.events[0]["operators"][0]["workload"]
         self.assertIsNone(w["logical_flops"])
@@ -91,9 +99,43 @@ class TorchTests(unittest.TestCase):
             return torch.mm(x, x)
 
         x = torch.rand(4, 4)
-        with Timeline(MATCH, plugins=[TorchPlugin(operators=True)]) as t:
+        with WatchedTimeline(MATCH, plugins=[TorchPlugin(operators=True)]) as t:
             thread = threading.Thread(target=worker)
             thread.start()
             thread.join()
         self.assertFalse(t.errors)
         self.assertEqual(t.events[0]["operators"][0]["workload"]["logical_flops"], 128)
+
+    def test_independent_flags_on_marked_targets(self):
+        import subprocess
+        import sys
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "example.py"
+            path.write_text(
+                "from callwatch import watch\nimport torch\n"
+                "class Layer(torch.nn.Module):\n"
+                "    @watch\n    def forward(self, x): return torch.mm(x,x)\n"
+                "Layer()(torch.ones(2,2))\n"
+            )
+            for flags in (["--operators"], ["--pytorch"], ["--pytorch", "--operators"]):
+                proc = subprocess.run(
+                    [sys.executable, "-m", "callwatch", "--watched", *flags, str(path)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                report = json.loads(proc.stdout)
+                self.assertFalse(report["stats"]["errors"])
+                self.assertEqual(len(report["events"]), 1)
+                row = report["events"][0]
+                self.assertEqual("module_paths" in row, "--pytorch" in flags)
+                self.assertEqual("inputs" in row, "--pytorch" in flags)
+                self.assertEqual("operators" in row, "--operators" in flags)
+                if "--operators" in flags:
+                    self.assertEqual(
+                        row["operators"][0]["workload"]["logical_flops"], 16
+                    )
+                if "--pytorch" in flags:
+                    self.assertEqual(row["inputs"]["x"]["shape"], [2, 2])

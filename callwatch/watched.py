@@ -1,13 +1,18 @@
-"""Explicit function selection without wrappers. Code identity is the selector."""
+"""One event buffer for automatic, directory and marked function monitoring."""
 
 from __future__ import annotations
 
+import json
+import os
 import sys
 import threading
 import weakref
+from collections import Counter
+from contextlib import ExitStack, contextmanager, nullcontext
+from itertools import islice
 from time import monotonic_ns
 
-from .timeline import Timeline
+from .recorder import Recorder, _legacy_qualname
 
 try:
     from ._spans import Buffer
@@ -45,7 +50,8 @@ class _PythonBuffer:
 
     origin = staticmethod(monotonic_ns)
 
-    def __init__(self, limit, depth, timed):
+    def __init__(self, limit, depth, timed, selector=None):
+        self.selector = selector
         self.limit, self.depth, self.timed = limit, depth, timed
         self.rows = []
         self.local = threading.local()
@@ -53,6 +59,8 @@ class _PythonBuffer:
         self.lock = threading.Lock()
 
     def begin(self, code, *unused):
+        if self.selector and not self.selector(code):
+            return
         if not hasattr(self.local, "stack"):
             self.local.stack = []
             self.local.tid = threading.get_native_id()
@@ -71,6 +79,8 @@ class _PythonBuffer:
             row[3] = monotonic_ns()
 
     def end(self, code, *unused):
+        if self.selector and not self.selector(code):
+            return
         end = monotonic_ns() if self.timed else 0
         stack = getattr(self.local, "stack", None)
         if stack:
@@ -82,6 +92,10 @@ class _PythonBuffer:
                 else:
                     self.failed = 1
 
+    def current(self):
+        stack = getattr(self.local, "stack", None)
+        return stack[-1] if stack else 0
+
     def stats(self):
         return self.suppressed, self.failed
 
@@ -89,127 +103,370 @@ class _PythonBuffer:
         return iter(self.rows)
 
 
-class _WatchedScope:
-    scope = "watched"
+class Plugin:
+    """Optional extension. Return JSON primitives only. Hooks run in the application."""
+
+    def recording(self, timeline):
+        return nullcontext()
+
+    def describe(self, value):
+        return None
+
+    def on_call(self, frame, event):
+        pass
+
+    def on_return(self, result, event):
+        pass
 
 
-class WatchedTimeline(Timeline):
-    """Capture marked calls only. Materialize the normal event schema at stop."""
+class WatchedTimeline(Recorder):
+    """Auto-select marked functions or capture all Python calls if none are marked."""
 
-    def __init__(self, *, sequence=False, native=True, **kwargs):
-        super().__init__(_WatchedScope(), **kwargs)
-        if self.metadata or self.plugins or self.full:
-            raise ValueError("watched mode only supports timing or sequence")
+    def __init__(
+        self,
+        matcher=None,
+        *,
+        sequence=False,
+        native=True,
+        metadata=False,
+        plugins=(),
+        full=False,
+        **kwargs,
+    ):
+        kwargs.setdefault("fmt", "json")
+        kwargs.setdefault("max_user_code_stack_length", -1)
+        super().__init__(matcher, full=full, **kwargs)
+        if self.fmt != "json" or (full and matcher is not None):
+            raise ValueError("use JSON and choose at most one explicit scope")
+        if sequence and (metadata or plugins):
+            raise ValueError("sequence cannot collect metadata or plugins")
         self.sequence = sequence
+        self._auto = matcher is None and not full
+        self.scope = matcher.scope if matcher is not None else "all"
+        self._native_requested = native and kwargs.get("filter") != "python"
+        self.metadata = metadata
+        self.plugins = tuple(plugins)
+        self._rich = bool(metadata or self.plugins)
+        self._contexts = ExitStack()
+        self._local = threading.local()
+        self._describing = threading.local()
+        self._extras = {}
         self._codes = {}
-        self._native_requested = native
         self._buffer = None
+        self._started = self._running = False
+        self._pid = os.getpid()
+        self.origin_ns = 0
+        self.errors = Counter()
         self.backend = "profile"
 
+    @property
+    def events(self):
+        return self.hits
+
+    def _accept(self, code, frame=None):
+        key = id(code)
+        if key in self._codes:
+            return True
+        if self.scope == "watched" or self._is_internal(code.co_filename):
+            return False
+        if (
+            self.matcher is not None
+            and not self.matcher.match(code)
+            and not (
+                frame is not None
+                and code.co_name == "forward"
+                and any(
+                    hasattr(p, "include_forward") and p.include_forward(frame)
+                    for p in self.plugins
+                )
+            )
+        ):
+            return False
+        # Native callback misses arrive directly from the monitored frame.
+        if frame is None:
+            frame = sys._getframe(1)
+            while frame is not None and frame.f_code is not code:
+                frame = frame.f_back
+        module = frame.f_globals.get("__name__", "") if frame is not None else ""
+        name = getattr(code, "co_qualname", None) or _legacy_qualname(frame)
+        self._codes[key] = (code, f"{module}:{name}")
+        return True
+
     def _select(self, code, name):
-        if id(code) in self._codes:
-            return
+        # The CLI starts before the script defines its decorated functions.
+        # Discard provisional all-call rows, open frames and limits together.
+        if self.scope != "watched":
+            if self._mon is not None:
+                self._mon.set_events(self._tool_id, 0)
+            self.scope = "watched"
+            self._end_worker_scope()
+            self._codes.clear()
+            self._extras.clear()
+            self.errors.clear()
+            self._install()
         self._codes[id(code)] = (code, name)
         if self._mon is not None:
             self._mon.set_local_events(self._tool_id, code, self._mask)
 
-    def _exception(self, code, *unused):
-        # PY_UNWIND and PY_THROW cannot be enabled locally.
-        if id(code) in self._codes:
-            self._buffer.end(code)
-
-    def _throw(self, code, *unused):
-        if id(code) in self._codes:
-            self._buffer.begin(code)
-
-    def _profile(self, frame, event, arg):
-        # Pre-3.12, or both monitoring slots already claimed.
-        if not self._running and threading.get_ident() != self._owner:
-            sys.setprofile(self._prev_thread_profile)
-            return
-        if (
-            self._running
-            and event in ("call", "return")
-            and id(frame.f_code) in self._codes
-        ):
-            if event == "call":
-                self._buffer.begin(frame.f_code)
+    def _exception(self, code, offset, exc):
+        if self.scope != "watched" or id(code) in self._codes:
+            if self._rich:
+                self._rich_end(sys._getframe(1), None)
             else:
-                self._buffer.end(frame.f_code)
-        if self._chain:
-            prev = (
-                self._prev_profile
-                if threading.get_ident() == self._owner
-                else self._prev_thread_profile
-            )
-            if prev is not None:
-                try:
-                    prev(frame, event, arg)
-                except Exception:  # noqa: BLE001 - isolate the existing profiler
-                    self.errors["previous_profile"] += 1
+                self._buffer.end(code)
+
+    def _throw(self, code, offset, exc):
+        if self.scope != "watched" or id(code) in self._codes:
+            if self._rich:
+                self._rich_begin(sys._getframe(1))
+            else:
+                self._buffer.begin(code)
+
+    def _hook(self, frame, event, arg):
+        # Compatibility adapter for Python without an available monitoring slot.
+        if not self._running:
+            if threading.get_ident() != self._owner:
+                sys.setprofile(self._prev_thread_profile)
+                self._end_worker_scope()
+            return
+        if event in ("call", "return"):
+            if self._rich:
+                if event == "call":
+                    self._rich_begin(frame)
+                else:
+                    self._rich_end(frame, arg)
+            elif self._accept(frame.f_code, frame):
+                if event == "call":
+                    self._buffer.begin(frame.f_code)
+                else:
+                    self._buffer.end(frame.f_code)
+        prev = (
+            self._prev_profile
+            if threading.get_ident() == self._owner
+            else self._prev_thread_profile
+        )
+        if prev is not None:
+            try:
+                prev(frame, event, arg)
+            except Exception:  # noqa: BLE001 - isolate previous observer
+                self.errors["previous_profile"] += 1
+
+    def _install(self):
+        mon = self._mon
+        local = self.scope == "watched"
+        cls = Buffer if mon and self._native_requested and Buffer else _PythonBuffer
+        selector = self._accept if mon and not local and not self._rich else None
+        self._buffer = cls(
+            self.max_hits, self.max_user_code_stack_length, not self.sequence, selector
+        )
+        self.origin_ns = self._buffer.origin()
+        if not mon:
+            return
+        self.backend = ("local_" if local else "global_") + (
+            "c" if cls is Buffer else "python"
+        )
+        ev = mon.events
+        self._mask = ev.PY_START | ev.PY_RESUME | ev.PY_RETURN | ev.PY_YIELD
+        begin = self._on_begin if self._rich else self._buffer.begin
+        end = self._on_end if self._rich else self._buffer.end
+        self._callbacks = {
+            ev.PY_START: begin,
+            ev.PY_RESUME: begin,
+            ev.PY_RETURN: end,
+            ev.PY_YIELD: end,
+            ev.PY_UNWIND: self._exception,
+            ev.PY_THROW: self._throw,
+        }
+        for event, cb in self._callbacks.items():
+            mon.register_callback(self._tool_id, event, cb)
+        mon.set_events(
+            self._tool_id, ev.PY_UNWIND | ev.PY_THROW | (0 if local else self._mask)
+        )
 
     def start(self):
         if self._started:
             raise RuntimeError("create a fresh WatchedTimeline per recording")
-        mon = getattr(sys, "monitoring", None)
-        if mon:
-            try:
-                self._tool_id = self._claim_tool_id(mon)
-            except RuntimeError:
-                mon = None
-        self._mon = mon
+        self._started = True
+        self._owner = threading.get_ident()
         try:
-            cls = Buffer if mon and self._native_requested and Buffer else _PythonBuffer
-            self._buffer = cls(
-                self.max_hits, self.max_user_code_stack_length, not self.sequence
-            )
+            for plugin in self.plugins:
+                self._contexts.enter_context(plugin.recording(self))
+            mon = getattr(sys, "monitoring", None)
             if mon:
-                self._started = self._running = True
-                self.backend = "local_c" if cls is Buffer else "local_python"
-                ev = mon.events
-                self._mask = ev.PY_START | ev.PY_RESUME | ev.PY_RETURN | ev.PY_YIELD
-                self._callbacks = {
-                    ev.PY_START: self._buffer.begin,
-                    ev.PY_RESUME: self._buffer.begin,
-                    ev.PY_RETURN: self._buffer.end,
-                    ev.PY_YIELD: self._buffer.end,
-                    ev.PY_UNWIND: self._exception,
-                    ev.PY_THROW: self._throw,
-                }
-                for event, cb in self._callbacks.items():
-                    mon.register_callback(self._tool_id, event, cb)
-                mon.set_events(self._tool_id, ev.PY_UNWIND | ev.PY_THROW)
-            else:
-                super().start()
-            self.origin_ns = self._buffer.origin()
+                try:
+                    self._tool_id = self._claim_tool_id(mon)
+                except RuntimeError:
+                    mon = None
+            self._mon = mon
             with _registry_lock:
-                _recordings.add(self)
-                for ref, name in list(_selected.values()):
-                    code = ref()
-                    if code is not None:
-                        self._select(code, name)
+                if self._auto:
+                    _recordings.add(self)
+                    for ref, name in list(_selected.values()):
+                        code = ref()
+                        if code is not None:
+                            self._codes[id(code)] = (code, name)
+                    if self._codes:
+                        self.scope = "watched"
+                self._running = True
+                self._install()
+                if mon and self.scope == "watched":
+                    for code, _ in self._codes.values():
+                        mon.set_local_events(self._tool_id, code, self._mask)
+                elif not mon:
+                    self._start_python_filter()
         except BaseException:
             self._detach()
             raise
 
     def _detach(self):
-        with _registry_lock:
-            _recordings.discard(self)
-            if self._mon is None:
-                super().stop()
-                return
-            mon = self._mon
-            try:
+        self._running = False
+        mon = self._mon
+        try:
+            if mon:
                 mon.set_events(self._tool_id, 0)
-                for code, _ in self._codes.values():
-                    mon.set_local_events(self._tool_id, code, 0)
+                if self.scope == "watched":
+                    for code, _ in self._codes.values():
+                        mon.set_local_events(self._tool_id, code, 0)
                 for event in getattr(self, "_callbacks", {}):
                     mon.register_callback(self._tool_id, event, None)
-            finally:
+            elif getattr(self, "_callback", None) is not None:
+                self._stop_python_filter()
+        finally:
+            if mon:
                 mon.free_tool_id(self._tool_id)
-                self._running = False
                 self._mon = None
                 self._callbacks = {}
+            with _registry_lock:
+                _recordings.discard(self)
+            self._contexts.close()
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop()
+
+    def _invoke(self, plugin, action, *args):
+        try:
+            return getattr(plugin, action)(*args)
+        except Exception:  # noqa: BLE001 - isolate third-party callbacks
+            self.errors[type(plugin).__name__ + "." + action] += 1
+
+    def describe(self, value, depth=0):
+        """Bound traversal, never stringify application data or inspect tensor values."""
+        for plugin in self.plugins:
+            info = self._invoke(plugin, "describe", value)
+            if info is not None:
+                return info
+        kind = type(value)
+        out = {"type": kind.__name__}
+        if kind in (list, tuple, dict, str, bytes):
+            out["length"] = len(value)
+        if depth < 2 and kind in (tuple, list, dict):
+            seq = value.values() if kind is dict else value
+            out["items"] = [self.describe(x, depth + 1) for x in islice(seq, 8)]
+        return out
+
+    def _inputs(self, frame):
+        code = frame.f_code
+        count = code.co_argcount + code.co_kwonlyargcount
+        count += bool(code.co_flags & 4) + bool(code.co_flags & 8)
+        local = frame.f_locals
+        return {
+            k: self.describe(local[k]) for k in code.co_varnames[:count] if k in local
+        }
+
+    def _end_worker_scope(self):
+        context = getattr(self._local, "worker_scope", None)
+        if context is not None:
+            self._local.worker_scope = None
+            context.close()
+
+    def _on_begin(self, code, offset):
+        self._rich_begin(sys._getframe(1))
+
+    def _on_end(self, code, offset, result):
+        self._rich_end(sys._getframe(1), result)
+
+    def _rich_begin(self, frame):
+        code = frame.f_code
+        if not self._accept(code, frame):
+            return
+        self._buffer.begin(code)
+        index = self._buffer.current()
+        if not index:
+            return
+        row = self._extras[index] = {}
+        local = self._local
+        try:
+            self._describing.active = True
+            if (
+                self.plugins
+                and threading.get_ident() != self._owner
+                and not getattr(local, "worker_scope", None)
+            ):
+                local.worker_scope = ExitStack()
+                for plugin in self.plugins:
+                    if hasattr(plugin, "worker_scope"):
+                        local.worker_scope.enter_context(plugin.worker_scope(self))
+            for plugin in self.plugins:
+                self._invoke(plugin, "on_call", frame, row)
+            if self.metadata:
+                row["inputs"] = self._inputs(frame)
+                if frame.f_back is not None:
+                    row["caller_line"] = frame.f_back.f_lineno
+                aio = sys.modules.get("asyncio")
+                if aio is not None and hasattr(aio, "current_task"):
+                    try:
+                        task = aio.current_task()
+                    except RuntimeError:
+                        task = None
+                    if task is not None:
+                        row["task_id"] = id(task)
+        except Exception as exc:  # noqa: BLE001 - metadata must not affect execution
+            self.errors[type(exc).__name__] += 1
+        finally:
+            self._describing.active = False
+
+    def _rich_end(self, frame, result):
+        code = frame.f_code
+        if id(code) not in self._codes:
+            return
+        index = self._buffer.current()
+        self._buffer.end(code)
+        if not index:
+            return
+        row = self._extras.get(index)
+        if row is None:
+            return
+        try:
+            self._describing.active = True
+            if self.metadata:
+                row["output"] = self.describe(result)
+            for plugin in self.plugins:
+                self._invoke(plugin, "on_return", result, row)
+        except Exception as exc:  # noqa: BLE001 - best effort summaries
+            self.errors[type(exc).__name__] += 1
+        finally:
+            self._describing.active = False
+            if self.plugins and not self._buffer.current():
+                self._end_worker_scope()
+
+    @contextmanager
+    def pause_operators(self):
+        local = self._describing
+        old = getattr(local, "active", False)
+        local.active = True
+        try:
+            yield
+        finally:
+            local.active = old
+
+    def current_event(self):
+        if self._running and not getattr(self._describing, "active", False):
+            return self._extras.get(self._buffer.current())
+        return None
 
     def stop(self):
         if not self._running:
@@ -240,6 +497,8 @@ class WatchedTimeline(Timeline):
                             p["self_ns"] -= duration
             elif end < 0:
                 row["incomplete"] = True
+            if self._rich:
+                row.update(self._extras.pop(index, {}))
             self.hits.append(row)
         self.calls_seen = len(self.hits) + self.suppressed
         self._buffer = None
@@ -247,20 +506,49 @@ class WatchedTimeline(Timeline):
 
     def as_dict(self):
         if self._running:
-            raise RuntimeError("stop the watched recording before reading its events")
-        if self.sequence:
-            summary = {}
-            incomplete = 0
-            for e in self.hits:
-                if e.get("incomplete"):
-                    incomplete += 1
-                else:
-                    summary.setdefault(e["target"], {"calls": 0})["calls"] += 1
-            data = self._report(summary, incomplete)
-            data.update(format="callwatch/sequence-1")
-            del data["clock"], data["origin_ns"]
-        else:
-            data = super().as_dict()
-            data["clock"] = "monotonic_ns"
-        data["backend"] = self.backend
+            raise RuntimeError("stop the recording before reading events")
+        summary = {}
+        incomplete = 0
+        for row in self.events:
+            if row.get("incomplete") or (not self.sequence and "end_ns" not in row):
+                incomplete += 1
+                continue
+            entry = summary.setdefault(row["target"], {"calls": 0})
+            entry["calls"] += 1
+            if not self.sequence:
+                for field in ("duration_ns", "self_ns"):
+                    entry[field] = entry.get(field, 0) + row[field]
+        data = {
+            "format": "callwatch/sequence-1"
+            if self.sequence
+            else "callwatch/timeline-1",
+            "backend": self.backend,
+            "pid": self._pid,
+            "scope": self.scope,
+            "stats": {
+                "calls": self.calls_seen,
+                "events": len(self.events),
+                "incomplete": incomplete,
+                "suppressed": self.suppressed,
+                "errors": dict(self.errors),
+            },
+            "events": self.events,
+            "summary": summary,
+        }
+        if not self.sequence:
+            data.update(clock="monotonic_ns", origin_ns=self.origin_ns)
         return data
+
+    def finish(self):
+        # Use the C JSON encoder per bounded chunk, rather than issuing a
+        # write per individual token or allocating another full trace.
+        data = self.as_dict()
+        events = data.pop("events")
+        encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
+        self.stream.write(encode(data)[:-1] + ',"events":[')
+        for start in range(0, len(events), 1024):
+            if start:
+                self.stream.write(",")
+            self.stream.write(encode(events[start : start + 1024])[1:-1])
+        self.stream.write("]}\n")
+        self.stream.flush()

@@ -198,7 +198,72 @@ class WatchedTests(unittest.TestCase):
                     [e["target"] for e in json.loads(p.stdout)["events"]],
                     ["__main__:abc"],
                 )
-            for flag in ("--metadata", "--all", "--operators"):
+            for flag in ("--source", "--filter=c_native"):
                 self.assertEqual(run("--watched", flag).returncode, 2)
-            path.write_text("pass")
+            path.write_text("from callwatch import watch\n@watch\ndef unused(): pass\n")
             self.assertEqual(run("--watched", "--strict").returncode, 3)
+
+    def test_cli_automatic_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "main.py"
+
+            def capture(code, *flags):
+                path.write_text(code)
+                p = subprocess.run(
+                    [sys.executable, "-m", "callwatch", "--watched", *flags, str(path)],
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                )
+                return json.loads(p.stdout)
+
+            src = "def inner(): return 1\ndef outer(): return inner()\nouter()\n"
+            for options in ([], ["--filter=python"]):
+                report = capture(src, *options)
+                self.assertEqual(report["scope"], "all")
+                self.assertEqual(
+                    [e["target"] for e in report["events"]],
+                    ["__main__:<module>", "__main__:outer", "__main__:inner"],
+                )
+                self.assertEqual(
+                    [e["parent_id"] for e in report["events"]], [None, 1, 2]
+                )
+                self.assertEqual(report["stats"]["errors"], {})
+                # Exceed the limit before registering a function. Provisional
+                # entries and their active frames must not leak into the report.
+                late = src + "from callwatch import watch\nwatch(inner)\nouter()\n"
+                report = capture(late, "--max-hits=1", *options)
+                self.assertEqual(report["scope"], "watched")
+                self.assertEqual(report["stats"]["suppressed"], 0)
+                self.assertEqual(
+                    [e["target"] for e in report["events"]], ["__main__:inner"]
+                )
+                self.assertIsNone(report["events"][0]["parent_id"])
+                report = capture(late, "--all", *options)
+                self.assertEqual(report["scope"], "all")
+                self.assertEqual(
+                    sum(e["target"] == "__main__:inner" for e in report["events"]), 2
+                )
+            report = capture(
+                src + "from callwatch import watch\nwatch(outer)\nouter()\n",
+                "--metadata",
+            )
+            self.assertEqual(len(report["events"]), 1)
+            self.assertEqual(report["events"][0]["output"], {"type": "int"})
+
+    def test_global_recording_retains_dynamic_code(self):
+        def run():
+            for _ in range(5):
+                exec("def fresh(): return 7\nfresh()", {"__name__": "dynamic"})  # noqa: S102
+
+        with WatchedTimeline(full=True) as t:
+            run()
+        self.assertFalse(t.errors)
+        self.assertEqual(sum(e["target"] == "dynamic:fresh" for e in t.events), 5)
+        self.assertEqual(t.as_dict()["stats"]["incomplete"], 0)
+
+    def test_global_selection_does_not_capture_callwatch(self):
+        with WatchedTimeline(full=True) as t:
+            unmarked()
+        self.assertEqual([e["parent_id"] for e in t.events], [None, 1])
+        self.assertEqual(t.as_dict()["scope"], "all")

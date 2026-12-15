@@ -17,7 +17,6 @@ sys.path.insert(0, str(ROOT))
 from callwatch import watch
 from callwatch.matcher import DirectoryMatcher
 from callwatch.recorder import Recorder
-from callwatch.timeline import Timeline
 from callwatch.watched import WatchedTimeline
 
 
@@ -75,7 +74,15 @@ def measure(model):
         assert watch(fn) is fn
     ref = work()
     rng = random.Random(42)
-    modes = ["off", "stacks", "timing", "watched_python", "watched", "sequence"]
+    modes = [
+        "off",
+        "stacks",
+        "all",
+        "directory",
+        "watched_python",
+        "watched",
+        "sequence",
+    ]
     rows = {m: {"samples_ms": []} for m in modes}
     matcher = DirectoryMatcher([str(ROOT / "benchmarks/inputs")])
     for repeat in range(10):
@@ -88,8 +95,10 @@ def measure(model):
                     rec = Recorder(
                         matcher, filter="c_native", fmt="json", stream=stream
                     )
-                elif mode == "timing":
-                    rec = Timeline(matcher, stream=stream)
+                elif mode == "all":
+                    rec = WatchedTimeline(full=True, stream=stream)
+                elif mode == "directory":
+                    rec = WatchedTimeline(matcher, stream=stream)
                 elif mode != "off":
                     rec = WatchedTimeline(
                         native=mode != "watched_python",
@@ -120,7 +129,26 @@ def measure(model):
                         if mode in ("watched", "sequence"):
                             assert rec.backend == "local_c"
                         assert not rec.errors
-                        check(rec.hits, functions, groups, children, mode != "sequence")
+                        if mode == "all":
+                            assert rec.backend == "global_c"
+                            names = [
+                                f"{fn.__module__}:{fn.__qualname__}" for fn in functions
+                            ]
+                            actual = [
+                                e["target"] for e in rec.hits if e["target"] in names
+                            ]
+                            assert (
+                                actual == ([names[0]] + [names[1]] * children) * groups
+                            )
+                            assert all(e["self_ns"] >= 0 for e in rec.hits)
+                        else:
+                            check(
+                                rec.hits,
+                                functions,
+                                groups,
+                                children,
+                                mode != "sequence",
+                            )
                 if repeat:
                     row["samples_ms"].append(
                         [

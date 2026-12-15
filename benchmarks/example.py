@@ -8,7 +8,7 @@ from inputs.model import Network
 
 from callwatch.matcher import DirectoryMatcher
 from callwatch.pytorch import TorchPlugin
-from callwatch.timeline import Timeline
+from callwatch.watched import WatchedTimeline
 
 torch.manual_seed(42)
 torch.set_num_threads(1)
@@ -17,10 +17,10 @@ x = torch.randn(1, 128, 256)
 scope = DirectoryMatcher([str(Path(__file__).resolve().parent / "inputs")])
 with torch.no_grad():
     expected = model(x)
-    with Timeline(scope, plugins=[TorchPlugin(model, operators=True)]) as warmup:
+    with WatchedTimeline(scope, plugins=[TorchPlugin(model, operators=True)]) as warmup:
         model(x)
     with Path(sys.argv[1]).open("w", encoding="utf-8") as stream:
-        with Timeline(
+        with WatchedTimeline(
             scope, metadata=True, plugins=[TorchPlugin(model, operators=True)], stream=stream
         ) as trace:
             actual = model(x)

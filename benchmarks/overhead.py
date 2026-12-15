@@ -20,10 +20,11 @@ MODES = [
     "old-python",
     "new-python",
     "old-every",
-    "timing",
+    "directory",
     "metadata",
     "pytorch",
     "operators",
+    "both",
 ]
 
 
@@ -51,7 +52,7 @@ def measure(args):
         torch.set_grad_enabled(False)
         model = Network().eval()
         x = torch.randn(1, 128, 256)
-    if mode in ("pytorch", "operators"):
+    if mode in ("pytorch", "operators", "both"):
         from callwatch.pytorch import TorchPlugin
 
     def recorder(case, stream):
@@ -60,13 +61,31 @@ def measure(args):
         scope = HERE / ("unmatched" if case == "miss" else "inputs")
         matcher = DirectoryMatcher([str(scope)])
         if "-" in mode:
-            return Recorder(matcher, filter=kind, fmt="json", stream=stream, dedupe=mode != "old-every")
-        from callwatch.timeline import Timeline
+            return Recorder(
+                matcher,
+                filter=kind,
+                fmt="json",
+                stream=stream,
+                dedupe=mode != "old-every",
+            )
+        from callwatch.watched import WatchedTimeline
 
         plugins = (
-            [TorchPlugin(operators=mode == "operators")] if mode in ("pytorch", "operators") else []
+            [
+                TorchPlugin(
+                    operators=mode in ("operators", "both"),
+                    modules=mode in ("pytorch", "both"),
+                )
+            ]
+            if mode in ("pytorch", "operators", "both")
+            else []
         )
-        return Timeline(matcher, stream=stream, metadata=mode != "timing", plugins=plugins)
+        return WatchedTimeline(
+            matcher,
+            stream=stream,
+            metadata=mode in ("metadata", "pytorch", "both"),
+            plugins=plugins,
+        )
 
     def run(case):
         if case != "torch":
@@ -77,7 +96,7 @@ def measure(args):
 
     rows = {}
     for case in args.cases:
-        if case != "torch" and mode in ("pytorch", "operators", "old-every"):
+        if case != "torch" and mode in ("pytorch", "operators", "both", "old-every"):
             continue
         # Initialize BLAS and any lazy dispatch caches outside measurements.
         reference = run(case)
@@ -104,10 +123,16 @@ def measure(args):
                         assert not rec.errors and all("end_ns" in e for e in rec.events)
                 if case == "torch":
                     assert torch.equal(reference, result)
-                    if mode == "operators":
-                        work = [op["workload"] for e in rec.events for op in e.get("operators", [])]
+                    if mode in ("operators", "both"):
+                        work = [
+                            op["workload"]
+                            for e in rec.events
+                            for op in e.get("operators", [])
+                        ]
                         assert len(work) == args.forwards * 4 * 3
-                        assert sum(w["logical_flops"] for w in work) == args.forwards * 4 * (
+                        assert sum(
+                            w["logical_flops"] for w in work
+                        ) == args.forwards * 4 * (
                             2 * 128 * 256 * (768 + 256) + 4 * 4 * 128 * 128 * 64
                         )
                 else:
@@ -121,6 +146,8 @@ def measure(args):
                         rec.finish()
                         write_ms = (perf_counter_ns() - start) / 1e6
                         size = stream.tell()
+                    if hasattr(rec, "backend"):
+                        kind = rec.backend
                     rows[case] = {
                         "median_ms": median(samples),
                         "samples_ms": samples,
@@ -130,7 +157,11 @@ def measure(args):
                         "recorded": len(rec.hits) if rec else 0,
                     }
                 del rec
-    return {"environment": env, "filter": kind if mode != "off" else None, "cases": rows}
+    return {
+        "environment": env,
+        "filter": kind if mode != "off" else None,
+        "cases": rows,
+    }
 
 
 def main():
@@ -138,7 +169,10 @@ def main():
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--worker", choices=MODES)
     parser.add_argument(
-        "--cases", nargs="+", choices=["miss", "hit", "torch"], default=["miss", "hit", "torch"]
+        "--cases",
+        nargs="+",
+        choices=["miss", "hit", "torch"],
+        default=["miss", "hit", "torch"],
     )
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--calls", type=int, default=200000)
@@ -147,9 +181,17 @@ def main():
     if args.worker:
         print(json.dumps(measure(args)))
         return
-    report = {"repeats": args.repeats, "calls": args.calls, "forwards": args.forwards, "modes": {}}
+    report = {
+        "repeats": args.repeats,
+        "calls": args.calls,
+        "forwards": args.forwards,
+        "modes": {},
+    }
     for mode in MODES:
-        if mode in ("pytorch", "operators", "old-every") and "torch" not in args.cases:
+        if (
+            mode in ("pytorch", "operators", "both", "old-every")
+            and "torch" not in args.cases
+        ):
             continue
         out = subprocess.check_output(
             [sys.executable, __file__, *sys.argv[1:], "--worker", mode], text=True
@@ -160,7 +202,11 @@ def main():
             baseline = report["modes"]["off"]["cases"][case]
             assert data["checksum"] == baseline["checksum"]
             data["ratio"] = data["median_ms"] / baseline["median_ms"]
-        print(mode, {k: round(v["median_ms"], 3) for k, v in row["cases"].items()}, file=sys.stderr)
+        print(
+            mode,
+            {k: round(v["median_ms"], 3) for k, v in row["cases"].items()},
+            file=sys.stderr,
+        )
     print(json.dumps(report, indent=2))
 
 

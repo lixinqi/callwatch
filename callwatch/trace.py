@@ -7,7 +7,7 @@ from pathlib import Path
 
 def chrome_trace(report):
     if report.get("format") != "callwatch/timeline-1":
-        raise ValueError("expected a Callwatch --timing report")
+        raise ValueError("expected a Callwatch --watched report")
     spans = []
     for e in report["events"]:
         if "end_ns" not in e:
