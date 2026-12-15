@@ -160,12 +160,13 @@ class Tests(unittest.TestCase):
         self.assertTrue(d["events"])
         self.assertNotIn("inputs", d["events"][0])
         p = subprocess.run(
-            cmd + ["--filter=c_native", "demo/app.py"],
+            cmd + ["--filter=python", "demo/app.py"],
             cwd=ROOT,
             capture_output=True,
             check=False,
         )
-        self.assertEqual(p.returncode, 2)
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(json.loads(p.stdout)["stacks"]["filter"], "python")
 
     def test_flops(self):
         self.assertEqual(

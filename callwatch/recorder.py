@@ -175,6 +175,9 @@ class Recorder:
             sys.setprofile(self._prev_profile)
         threading.setprofile(self._prev_thread_profile)
         self._callback = None
+        self._finalize_python_hits()
+
+    def _finalize_python_hits(self) -> None:
         if self.dedupe:
             for hit in self.hits:
                 hit.count = self._key_counts.get(hit.key, hit.count)

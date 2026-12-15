@@ -160,6 +160,10 @@ class WatchedTests(unittest.TestCase):
         self.assertEqual(t.backend, "profile")
         self.assertIs(prev, sys.getprofile())
         self.assertEqual(len(t.events), 2)
+        self.assertEqual(t.stacks.filter_name, "python")
+        self.assertEqual(
+            sum(h.count for h in t.stacks.hits if h.target.endswith(":recurse")), 2
+        )
 
     @unittest.skipUnless(hasattr(sys, "monitoring"), "monitoring only")
     def test_release(self):
@@ -171,6 +175,13 @@ class WatchedTests(unittest.TestCase):
             recurse(1)
         self.assertIsNone(mon.get_tool(tool))
         self.assertEqual([len(a.events), len(b.events)], [3, 1])
+        self.assertEqual(
+            [
+                sum(h.count for h in r.stacks.hits if h.target.endswith(":recurse"))
+                for r in (a, b)
+            ],
+            [3, 1],
+        )
         mon.use_tool_id(tool, "test")
         try:
             self.assertFalse(mon.get_local_events(tool, recurse.__code__))
@@ -200,8 +211,8 @@ class WatchedTests(unittest.TestCase):
                     [e["target"] for e in json.loads(p.stdout)["events"]],
                     ["__main__:abc"],
                 )
-            for flag in ("--source", "--filter=c_native"):
-                self.assertEqual(run("--watched", flag).returncode, 2)
+            report = json.loads(run("--watched", "--source").stdout)
+            self.assertTrue(report["stacks"]["hits"][-1]["frames"][-1]["source"])
             path.write_text("from callwatch import watch\n@watch\ndef unused(): pass\n")
             self.assertEqual(run("--watched", "--strict").returncode, 3)
 

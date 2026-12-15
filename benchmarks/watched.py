@@ -124,6 +124,10 @@ def measure(model):
                     assert not rec.suppressed and not rec._disabled
                     row["records"] = len(rec.hits)
                     row["backend"] = getattr(rec, "backend", rec.filter_name)
+                    stacks = rec if mode == "stacks" else rec.stacks
+                    assert not stacks.suppressed and not stacks._disabled
+                    row["unique_stacks"] = len(stacks.hits)
+                    row["stack_hits"] = stacks.total_hits
                     if mode == "stacks":
                         assert rec.total_hits == groups * (children + 1)
                     else:

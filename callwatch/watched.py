@@ -12,6 +12,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from itertools import islice
 from time import monotonic_ns
 
+from .matcher import UserCodeMatcher
 from .recorder import Recorder, _legacy_qualname
 
 try:
@@ -160,10 +161,20 @@ class WatchedTimeline(Recorder):
         **kwargs,
     ):
         kwargs.setdefault("fmt", "json")
+        # Keep the legacy filter, depth and unique-stack budget independent
+        # of transient spans and of the dynamically registered watch set.
+        options = dict(kwargs)
+        options.setdefault("filter", "auto" if native else "python")
         kwargs.setdefault("max_user_code_stack_length", -1)
         super().__init__(matcher, full=full, **kwargs)
-        if self.fmt != "json" or (full and matcher is not None):
-            raise ValueError("use JSON and choose at most one explicit scope")
+        if full and matcher is not None:
+            raise ValueError("choose at most one explicit scope")
+        if matcher is None and not full:
+            stack_matcher = UserCodeMatcher(self._tool_dir)
+        else:
+            stack_matcher = matcher
+        self.stacks = Recorder(stack_matcher, full=full, **options)
+        self._stacks_started = False
         plugins = [*plugins, *optional_plugins(pytorch, operators)]
         # An empty Python context retains its original duration-only default.
         self.watched = (
@@ -261,6 +272,10 @@ class WatchedTimeline(Recorder):
                 sys.setprofile(self._prev_thread_profile)
                 self._end_worker_scope()
             return
+        # A single profile hook fans out to the original stack recorder and
+        # the event buffer. Do not install two competing profile callbacks.
+        if event == "call":
+            self.stacks._hook(frame, event, arg)
         if event in ("call", "return"):
             if self._rich:
                 if event == "call":
@@ -312,9 +327,29 @@ class WatchedTimeline(Recorder):
         }
         for event, cb in self._callbacks.items():
             mon.register_callback(self._tool_id, event, cb)
+        if not self._stacks_started:
+            self._start_stacks()
         mon.set_events(
             self._tool_id, ev.PY_UNWIND | ev.PY_THROW | (0 if local else self._mask)
         )
+
+    def _start_stacks(self):
+        # The native stack table is process-global. A nested window or a
+        # runtime without a spare monitoring slot uses the Python recorder.
+        stacks = self.stacks
+        mon = self._mon
+        if stacks.filter_name == "auto":
+            from .cli import Options, _choose_filter
+
+            stacks.filter_name = _choose_filter(Options())
+        if (
+            not mon
+            or not stacks._native_use_monitoring()
+            or not any(mon.get_tool(i) is None for i in (3, 4))
+        ):
+            stacks.filter_name = "python"
+        stacks.start()
+        self._stacks_started = True
 
     def start(self):
         if self._started:
@@ -346,6 +381,7 @@ class WatchedTimeline(Recorder):
                     for code, _ in self._codes.values():
                         mon.set_local_events(self._tool_id, code, self._mask)
                 elif not mon:
+                    self.stacks.filter_name = "python"
                     self._start_python_filter()
         except BaseException:
             self._detach()
@@ -364,7 +400,11 @@ class WatchedTimeline(Recorder):
                     mon.register_callback(self._tool_id, event, None)
             elif getattr(self, "_callback", None) is not None:
                 self._stop_python_filter()
+                self.stacks._finalize_python_hits()
         finally:
+            if self._stacks_started:
+                self._stacks_started = False
+                self.stacks.stop()
             if mon:
                 mon.free_tool_id(self._tool_id)
                 self._mon = None
@@ -498,7 +538,24 @@ class WatchedTimeline(Recorder):
     def stop(self):
         if not self._running:
             return
-        self._detach()
+        # Exclude stack-hook teardown (notably threading.setprofile) from
+        # application events before removing the original stack probe.
+        if self._mon:
+            self._mon.set_events(self._tool_id, 0)
+            if self.scope == "watched":
+                for code, _ in self._codes.values():
+                    self._mon.set_local_events(self._tool_id, code, 0)
+        # Stop the stack probe before any event processing. As in
+        # Recorder.stop, dispatch directly to the installed backend.
+        try:
+            if self._stacks_started:
+                self._stacks_started = False
+                if self.stacks.filter_name == "python":
+                    self.stacks._stop_python_filter()
+                else:
+                    self.stacks._stop_native()
+        finally:
+            self._detach()
         self.suppressed, failed = self._buffer.stats()
         if failed:
             self.errors["buffer"] += 1
@@ -553,6 +610,7 @@ class WatchedTimeline(Recorder):
                 if self.sequence
                 else "callwatch/events-1"
             ),
+            "stacks": self.stacks.as_dict(),
             "features": list(self.features),
             "backend": self.backend,
             "pid": self._pid,
@@ -575,6 +633,9 @@ class WatchedTimeline(Recorder):
         # Use the C JSON encoder per bounded chunk, rather than issuing a
         # write per individual token or allocating another full trace.
         data = self.as_dict()
+        if self.fmt != "json":
+            self.stacks.finish()
+            data.pop("stacks")
         events = data.pop("events")
         encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
         self.stream.write(encode(data)[:-1] + ',"events":[')

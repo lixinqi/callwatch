@@ -21,6 +21,16 @@ except ImportError:
 NAMES = ("sequence", "watched", "metadata", "pytorch", "operators")
 
 
+def check_stacks(test, before, after):
+    # calls also includes rejected frames (imports, installed plugins, etc.).
+    # Compare every retained stack including paths, locations and counts.
+    test.assertEqual(set(before), set(after))
+    for key in ("filter", "scope", "allowed_dirs", "format", "hits"):
+        test.assertEqual(before[key], after[key], key)
+    for key in ("hits", "unique", "suppressed"):
+        test.assertEqual(before["stats"][key], after["stats"][key], key)
+
+
 class DimensionTests(unittest.TestCase):
     def test_no_clocks_without_duration(self):
         def probe():
@@ -29,9 +39,12 @@ class DimensionTests(unittest.TestCase):
         guard = patch(
             "callwatch.watched.monotonic_ns", side_effect=AssertionError("clock")
         )
-        with guard, WatchedTimeline(
-            full=True, native=False, metadata=True, sequence=True
-        ) as trace:
+        with (
+            guard,
+            WatchedTimeline(
+                full=True, native=False, metadata=True, sequence=True
+            ) as trace,
+        ):
             probe()
         self.assertNotIn("clock", trace.as_dict())
         self.assertFalse(trace.errors)
@@ -76,7 +89,9 @@ class DimensionTests(unittest.TestCase):
                     if not enabled:
                         self.assertEqual(data["format"], "callwatch/1")
                         self.assertTrue(data["hits"])
+                        baseline = data
                         continue
+                    check_stacks(self, baseline, data["stacks"])
                     self.assertEqual(data["features"], enabled)
                     self.assertEqual(data["stats"]["errors"], {})
                     self.assertEqual(data["stats"]["incomplete"], 0)
@@ -110,3 +125,100 @@ class DimensionTests(unittest.TestCase):
                         (op,) = row["operators"]
                         self.assertNotIn("inputs", op)
                         self.assertEqual(op["workload"]["logical_flops"], 16)
+
+
+class StackCompatibilityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.script = Path(tmp.name) / "app.py"
+        self.script.write_text(
+            "from callwatch import watch\n"
+            "def leaf(): return 1\n"
+            "def middle():\n"
+            "    leaf()\n"
+            "    leaf()\n"
+            "def outer():\n"
+            "    for _ in range(4): middle()\n"
+            "def before(): pass\n"
+            "before()\n"
+            "watch(outer)\n"
+            "watch(leaf)\n"
+            "outer()\n"
+        )
+
+    def capture(self, *args):
+        output = subprocess.check_output(
+            [sys.executable, "-m", "callwatch", "-f", "json", *args, str(self.script)]
+        )
+        return json.loads(output)
+
+    def test_unmarked_bridge_and_two_sites(self):
+        for backend in ("auto", "python"):
+            flags = ["--source", "--filter", backend]
+            expected = self.capture(*flags)
+            report = self.capture("--sequence", *flags)
+            check_stacks(self, expected, report["stacks"])
+            self.assertEqual(report["scope"], "watched")
+            self.assertEqual(report["stacks"]["scope"], "user-code")
+            self.assertEqual(
+                [x["parent_id"] for x in report["events"]], [None] + [1] * 8
+            )
+            hits = report["stacks"]["hits"]
+            self.assertTrue(any(h["target"].endswith(":before") for h in hits))
+            leaves = [h for h in hits if h["target"].endswith(":leaf")]
+            self.assertEqual([h["count"] for h in leaves], [4, 4])
+            self.assertEqual([h["frames"][-2]["line"] for h in leaves], [4, 5])
+            for hit in leaves:
+                self.assertEqual(hit["frames"][-2]["function"], "middle")
+                self.assertIn("leaf()", hit["frames"][-2]["source"])
+
+    def test_stack_controls(self):
+        for opts in [
+            ["--no-dedupe", "--source"],
+            ["--max-hits", "2"],
+            ["--max-user-code-stack-length", "3"],
+            ["--allowed-dirs", str(self.script.parent)],
+        ]:
+            with self.subTest(opts=opts):
+                check_stacks(
+                    self,
+                    self.capture(*opts),
+                    self.capture("--watched", *opts)["stacks"],
+                )
+
+    def test_full_and_native_filters(self):
+        from callwatch.cli import _native_capabilities
+
+        caps = _native_capabilities() or {}
+        self.script.write_text("def f(): pass\nfor _ in range(3): f()\n")
+        for name in ["python", "auto", "c_native", "c_portable"]:
+            if name.startswith("c_") and (
+                not caps.get(name) or not hasattr(sys, "monitoring")
+            ):
+                continue
+            flags = ["--all", "--filter", name]
+            with self.subTest(name=name):
+                check_stacks(
+                    self,
+                    self.capture(*flags),
+                    self.capture("--metadata", *flags)["stacks"],
+                )
+
+    def test_human_formats(self):
+        for fmt in ("text", "oneline"):
+            result = subprocess.check_output(
+                [
+                    sys.executable,
+                    "-m",
+                    "callwatch",
+                    "--sequence",
+                    "-f",
+                    fmt,
+                    str(self.script),
+                ],
+                text=True,
+            )
+            lines = result.strip().splitlines()
+            self.assertIn("__main__:middle", "\n".join(lines[:-1]))
+            self.assertEqual(json.loads(lines[-1])["features"], ["sequence"])

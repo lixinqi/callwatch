@@ -4,9 +4,9 @@
 
 默认只记录用户代码：代码对象所在文件不在标准库、`site-packages` 或 callwatch 自身目录；user-code 帧超过 32 的栈整条跳过。范围怎么改、过滤器怎么选，分别见「记录范围」和「过滤器」。
 
-## 按需采集函数事件
+## 完整调用栈与可选扩展
 
-直接执行 `python -m callwatch -f json -o stacks.json app.py` 会记录去重调用栈和次数，沿用 `callwatch/1`。以下五项均随本次 PR 引入。选任意一项进入逐次事件模式，每次进入或恢复执行产生一条 JSON 事件。五项可自由组合，顺序任意，没有隐含的前置开关。
+直接执行 `python -m callwatch -f json -o stacks.json app.py` 会记录去重调用栈和次数，沿用 `callwatch/1`。以下五项均随本次 PR 引入。开启任意扩展都会保留同一范围和策略下的原版完整调用栈报告，嵌入 JSON 的 `stacks` 字段；每次命中的进入或恢复执行另外产生一条事件。五项扩展可自由组合，顺序任意，彼此没有前置依赖。基础栈始终包含原有函数标识、完整帧链、调用行号、去重计数和可选源码。
 
 | 需要的信息 | 独立开关 | 该项负责的事件字段 |
 |---|---|---|
@@ -16,11 +16,11 @@
 | 张量和模块 | `--pytorch` | `tensor_inputs`、`tensor_output`，模块 forward 的 `module_paths`、`module_type`、`instance_id` |
 | 支持的 eager 算子与逻辑计算量 | `--operators` | `operators` 中的名称、来源和 `workload` |
 
-只有后两项需要 PyTorch，安装可用 `python -m pip install -e '.[pytorch]'`。只开 `--operators` 时形状用于内部计算，若还需要函数边界的张量信息，请同时加 `--pytorch`。未启用 `--watched` 时不对每次调用读时钟。要在耗时报告中同时看到父子关系，请加 `--sequence`。
+只有后两项需要 PyTorch，安装可用 `python -m pip install -e '.[pytorch]'`。只开 `--operators` 时形状用于内部计算，若还需要函数边界的张量信息，请同时加 `--pytorch`。未启用 `--watched` 时不对每次调用读时钟。基础 `stacks` 始终保留调用路径；要另外获得逐次事件的父 ID 和序号，请加 `--sequence`。
 
 ### 选择范围
 
-`--watched` 负责计时。所有维度共用以下范围规则。
+`--watched` 负责计时。基础栈默认保留原版 user-code 范围；以下自动选择规则仅作用于额外事件。显式 `--all` / `--allowed-dirs` 同时设置基础栈和事件的范围。
 
 | 目标 | 命令 |
 |---|---|
@@ -29,7 +29,22 @@
 | 限定源文件目录 | `python -m callwatch --watched --allowed-dirs="$PWD/src" -o src.json app.py` |
 | 仅记录顺序和嵌套关系 | `python -m callwatch --sequence -o order.json app.py` |
 
-**自动范围**　没有标记时监控全部 Python 函数，包括标准库和第三方依赖。默认排除 Callwatch 自身和导入引导帧。首次执行 `@watch` 或 `watch(fn)` 后，仅保留登记后的标记函数，清除之前的临时事件并重置计数和上限。建议在程序入口先完成登记，再启动任务。只标记但没有实际调用时结果为空。显式 `--all` 和 `--allowed-dirs` 优先于自动范围，二者互斥。全量模式可能产生大量事件，特别是导入大型依赖时。
+**自动范围**　没有标记时监控全部 Python 函数，包括标准库和第三方依赖。默认排除 Callwatch 自身和导入引导帧。首次执行 `@watch` 或 `watch(fn)` 后，仅保留登记后的标记函数，清除之前的临时事件并重置计数和上限。建议在程序入口先完成登记，再启动任务。只标记但没有实际调用时 `events` 为空，基础 `stacks` 仍保留其他命中的路径。标记既不清空既有基础栈，也不移除未标记的中间函数。显式 `--all` 和 `--allowed-dirs` 优先于自动范围，二者互斥。全量模式可能产生大量事件，特别是导入大型依赖时。
+
+### 能力矩阵
+
+✅ 表示该配置保留或提供对应能力，— 表示该配置不额外采集。所有新增选项均来自本次 PR。
+
+| 能力 | 原版调用栈 | 新版无扩展 | +sequence | +watched | +metadata | +pytorch | +operators |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| 函数标识、完整帧链和调用行号 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 原版去重计数及逐次采栈选项 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 源码、范围和栈深度选项 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 逐次事件序号和父 ID | — | — | ✅ | — | — | — | — |
+| 主机起止/总耗时/自身耗时（ns） | — | — | — | ✅ | — | — | — |
+| 参数与返回值类型 | — | — | — | — | ✅ | — | — |
+| 张量信息（逻辑大小 B）及模块路径 | — | — | — | — | — | ✅ | — |
+| 已支持算子及逻辑工作量（FLOPs） | — | — | — | — | — | — | ✅ |
 
 ### 标记函数
 
@@ -64,7 +79,7 @@ python -m callwatch --pytorch --operators --allowed-dirs="$PWD/benchmarks/inputs
 
 ### Python API
 
-`WatchedTimeline()` 本身就是事件采集器，空构造默认只计时。只传 `metadata=True` 就只取参数类型。需要组合时逐项设置为 True。
+`WatchedTimeline()` 始终复用基础 `Recorder`，空构造默认额外计时；只传 `metadata=True` 就只额外采集参数类型。需要组合时逐项设置为 True。
 
 ```python
 from callwatch.watched import WatchedTimeline
@@ -72,7 +87,9 @@ from callwatch.watched import WatchedTimeline
 with WatchedTimeline(sequence=True, watched=True) as recording:
     forward(100)
 
-summary = recording.as_dict()["summary"]
+report = recording.as_dict()
+stacks = report["stacks"]  # 完整 callwatch/1，可交给原有分析程序
+summary = report["summary"]
 for name, row in sorted(summary.items(), key=lambda item: -item[1]["self_ns"]):
     print(name, row["calls"], row["self_ns"] / 1e6, "ms")
 ```
@@ -81,14 +98,16 @@ for name, row in sorted(summary.items(), key=lambda item: -item[1]["self_ns"]):
 
 ### 报告与采集边界
 
-- 先检查 `features`、`scope`、`backend`。事件共有 `id`、`target`、`file`、`line`、`thread_id`。计时报告使用 `callwatch/timeline-1`，其余包含顺序的报告使用 `callwatch/sequence-1`，其他事件报告使用 `callwatch/events-1`。请按 `features` 判断字段。
+- `stacks` 是完整的 `callwatch/1` 对象，不由事件重建，包含 `hits`、`stats`、`filter`、`scope` 和 `allowed_dirs`。`@watch` 标记 A 和 C 时，基础栈仍可保留 A → B → C 的中间 B；同一父函数在两行调用 C，仍得到两条独立路径。原始帧过滤和深度限制继续生效。
+- 扩展默认输出 JSON。显式 `-f text` / `-f oneline` 时，先输出原版调用栈，最后追加一行扩展 JSON。`--source`、`--no-dedupe`、`--keep-bootstrap` 和基础栈过滤器继续可用。
+- 先检查 `features`、`scope`、`backend`，并单独检查 `stacks.scope` 和 `stacks.filter`。事件共有 `id`、`target`、`file`、`line`、`thread_id`。计时报告使用 `callwatch/timeline-1`，其余包含顺序的报告使用 `callwatch/sequence-1`，其他事件报告使用 `callwatch/events-1`。请按 `features` 判断字段。
 - 通用摘要只记录类型、长度等，对内建 list、tuple、dict 最多遍历两层，每层取前 8 项，不保存键、原始数值或对象 repr。张量摘要记录 shape、dtype、stride、device 和 logical_bytes。可传入 `plugins=[TorchPlugin(model)]` 替代 `pytorch=True`，以完整模型为根收集模块路径。模块登记不扩展函数范围。
 - 标记按代码对象选取，同一函数的多个实例或共享代码的闭包会一起命中。带包装装饰器时建议把 `@watch` 放在紧挨函数定义的位置。只支持 Python 函数或方法。没有命中时可通过 `--strict` 获得退出码 3。用 `--max-hits` 约束记录量，超限事件计入 `stats.suppressed`。`stats.calls` 仅统计选定范围内的调用段。
 - Python 3.12+ 使用 `sys.monitoring`。全量和目录模式使用全局回调，标记模式使用局部回调，异常展开和生成器 throw 事件单独筛选。支持的 POSIX CPython 环境使用同一个 C 扩展缓冲区。JSON 的 `backend` 为 `global_c` 或 `local_c`。扩展未构建或指定 `--filter=python` 时回退到 `global_python` 或 `local_python`。无可用监听槽位或 Python 3.12 之前回退到 `profile`，仅覆盖启动线程和之后通过 threading 新建的线程。
 
 ### 如何解读时序
 
-事件后端由 `--filter=auto` 自动选择。事件模式不去重，`--max-hits` 限制事件数，`--max-user-code-stack-length` 限制当前线程命中的嵌套深度（事件模式默认无限制）。事件在内存中保留至输出。检查 `stats.suppressed`、`stats.errors` 和 `stats.incomplete` 后再进行对比。
+`--filter` 选择基础栈后端；扩展事件在可用时使用 C 缓冲，`--filter=python` 也关闭原生事件缓冲。事件不去重。`--max-hits` 分别约束基础栈与事件，两者独立计数，不能由事件配额耗尽阻止基础采栈。`--max-user-code-stack-length` 显式设置时同时作用于原版栈深度与当前线程的已记录事件嵌套深度；默认基础栈上限为 32 帧，事件深度无限制。事件在内存中保留至输出。检查 `stacks.stats.suppressed`、`stats.suppressed`、`stats.errors` 和 `stats.incomplete` 后再进行对比。
 
 - `events` 按采集入口顺序编号。启用 `--sequence` 时，`parent_id` 指向同线程最近的已记录父事件。跨线程可按 `start_ns` 对齐，时间先后不能证明队列依赖。协程和生成器按每次进入到挂起或退出分别计时，挂起期间不计入该段。Python profile 对异常退出和返回 None 均可能给出 None，不据此判断成功。
 - `start_ns`、`end_ns` 使用主机单调时钟。相对时间为 `start_ns - origin_ns`。事件的 `duration_ns` 包含子调用，`self_ns` 扣除直接记录到的子事件耗时，仍含未观测的调用、等待和部分采集开销。停止时仍未返回的事件不纳入汇总。`summary` 按目标函数累计各段，嵌套和递归的 inclusive 时间不能直接相加当作总时延。

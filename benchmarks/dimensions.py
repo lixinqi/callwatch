@@ -42,6 +42,7 @@ def measure():
     ]
     rows = {m: {"samples_ms": []} for m in modes}
     rng = random.Random(42)
+    baseline = None
     for repeat in range(8):
         rng.shuffle(modes)
         for mode in modes:
@@ -68,8 +69,16 @@ def measure():
                     continue
                 assert not rec.suppressed and not rec._disabled
                 row["records"] = len(rec.hits)
+                stacks = rec.stacks if mode else rec
+                assert stacks.total_hits == 250 and not stacks.suppressed
+                assert not stacks._disabled and len(stacks.hits) == 2
+                signature = [hit.as_dict() for hit in stacks.hits]
+                if baseline is None:
+                    baseline = signature
+                assert signature == baseline
+                row["unique_stacks"] = len(signature)
+                row["stack_hits"] = stacks.total_hits
                 if mode == ():
-                    assert rec.total_hits == 250
                     continue
                 assert rec.backend == "global_c" and tuple(rec.features) == mode
                 assert not rec.errors and len(rec.hits) == 250

@@ -33,21 +33,22 @@ what to record:
       --all            record every call, including the standard library and
                        third-party packages (default: user code only)
 
-independent event fields (JSON, combine freely):
+optional event fields (added to the original stack report):
       --sequence       entry order and recorded parent ID
       --watched        start, end, inclusive and self time
       --metadata       argument and result types, caller line and available task ID
       --pytorch        tensor descriptors and module paths
       --operators      supported GEMM and SDPA logical work
-  All five use the same scope: marked functions when present, otherwise all
+  JSON includes the original callwatch/1 report under stacks. Markers only
+  narrow the extra events, never the stack report. Unmarked events cover all
   Python calls. Explicit --all or --allowed-dirs overrides automatic selection.
 
 what to show:
-  -f, --format FORMAT  text (default), oneline, json
+  -f, --format FORMAT  text, oneline or json (default with extra fields)
   -o, --output FILE    write callwatch output to FILE (default: stdout)
   -s, --source         print the source line under every frame
       --no-dedupe      print every hit instead of one line per unique stack
-      --max-hits N     stop recording new stacks after N (0 = unlimited)
+      --max-hits N     limit stacks and events independently (0 = unlimited)
       --max-user-code-stack-length N
                        skip stacks with more than N user-code frames
                        (-1 = unlimited; default: 32 for stacks, unlimited for events)
@@ -79,6 +80,7 @@ class UsageError(Exception):
 class Options:
     allowed_dirs: List[str] = field(default_factory=list)
     fmt: str = "text"
+    explicit_format: bool = False
     output: Optional[str] = None
     source: bool = False
     dedupe: bool = True
@@ -201,10 +203,12 @@ def parse_args(argv: List[str]) -> Options:
             index += 1
             continue
         if token in ("-f", "--format"):
+            opts.explicit_format = True
             opts.fmt = _value(argv, index + 1, token)
             index += 2
             continue
         if token.startswith("--format="):
+            opts.explicit_format = True
             opts.fmt = token.split("=", 1)[1]
             index += 1
             continue
@@ -290,14 +294,10 @@ def _validate(opts: Options) -> None:
         raise UsageError(
             f"unknown --filter {opts.filter_name!r}; use auto, python, c_portable or c_native"
         )
-    if opts.event_mode:
-        if opts.filter_name not in ("auto", "python"):
-            raise UsageError("use --filter=auto or --filter=python for event reports")
-        if opts.fmt not in ("text", "json") or opts.source:
-            raise UsageError("event reports use JSON without source")
+    if opts.event_mode and not opts.explicit_format:
         opts.fmt = "json"
-    if opts.max_user_code_stack_length is None:
-        opts.max_user_code_stack_length = -1 if opts.event_mode else 32
+    if opts.max_user_code_stack_length is None and not opts.event_mode:
+        opts.max_user_code_stack_length = 32
     if opts.all_functions:
         if opts.allowed_dirs:
             raise UsageError("--all records every call and cannot be combined with --allowed-dirs")
@@ -459,7 +459,7 @@ def _main(argv: List[str]) -> int:
         return 2
 
     try:
-        filter_name = opts.filter_name if opts.event_mode else _choose_filter(opts)
+        filter_name = _choose_filter(opts)
     except UsageError as exc:
         print(f"callwatch: {exc}", file=sys.stderr)
         return 2
@@ -480,6 +480,8 @@ def _main(argv: List[str]) -> int:
         except ImportError as exc:
             print(f"callwatch: install callwatch[pytorch] for this mode: {exc}", file=sys.stderr)
             return 2
+    if opts.max_user_code_stack_length is not None:
+        extra["max_user_code_stack_length"] = opts.max_user_code_stack_length
     output_handle = None
     stream = sys.stdout
     if opts.output:
@@ -499,7 +501,6 @@ def _main(argv: List[str]) -> int:
             dedupe=opts.dedupe,
             source=opts.source,
             max_hits=opts.max_hits,
-            max_user_code_stack_length=opts.max_user_code_stack_length,
             keep_bootstrap=opts.keep_bootstrap,
             quiet=opts.quiet,
             cwd=os.getcwd(),
@@ -523,8 +524,9 @@ def _main(argv: List[str]) -> int:
                 flush=True,
             )
 
-        # Start watched scripts at exec so CLI setup cannot exhaust --max-hits.
-        at_exec = opts.event_mode and not opts.module
+        # --all includes the original launcher's stdlib calls. Automatic
+        # events start at exec so setup cannot exhaust their event budget.
+        at_exec = opts.event_mode and not opts.module and not opts.all_functions
         if not at_exec:
             recorder.start()
         try:
