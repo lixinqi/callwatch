@@ -1,0 +1,204 @@
+import asyncio
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from callwatch import watch
+from callwatch.trace import chrome_trace
+from callwatch.watched import Buffer, WatchedTimeline
+
+
+@watch
+def recurse(n):
+    if n:
+        recurse(n - 1)
+
+
+@watch
+def fail():
+    raise ValueError("expected")
+
+
+def unmarked():
+    recurse(0)
+
+
+class WatchedTests(unittest.TestCase):
+    def test_backend_and_identity(self):
+        self.assertIs(watch(recurse), recurse)
+        with self.assertRaises(TypeError):
+            watch(len)
+        for native in (True, False):
+            with WatchedTimeline(native=native) as t:
+                unmarked()
+                recurse(1)
+            data = t.as_dict()
+            if hasattr(sys, "monitoring"):
+                self.assertEqual(
+                    data["backend"], "local_c" if native and Buffer else "local_python"
+                )
+            self.assertEqual(data["scope"], "watched")
+            self.assertEqual([e["parent_id"] for e in t.events], [None, None, 2])
+            self.assertEqual(len(chrome_trace(data)["traceEvents"]), 3)
+            parent, child = t.events[1:]
+            self.assertEqual(
+                parent["self_ns"] + child["duration_ns"], parent["duration_ns"]
+            )
+            self.assertGreaterEqual(parent["self_ns"], 0)
+            self.assertGreaterEqual(parent["start_ns"], data["origin_ns"])
+            self.assertTrue(parent["file"].endswith("test_watched.py"))
+
+    def test_dynamic_methods(self):
+        with WatchedTimeline() as t:
+
+            class Example:
+                @watch
+                @classmethod
+                def run(cls):
+                    unmarked()
+
+                @staticmethod
+                @watch
+                def empty():
+                    pass
+
+            Example.run()
+            Example.empty()
+        self.assertEqual(
+            [e["target"].split(":")[-1].split(".")[-1] for e in t.events],
+            ["run", "recurse", "empty"],
+        )
+
+    def test_sequence(self):
+        with WatchedTimeline(sequence=True) as t:
+            recurse(4)
+        d = t.as_dict()
+        self.assertEqual(d["format"], "callwatch/sequence-1")
+        self.assertEqual(list(d["summary"].values()), [{"calls": 5}])
+        self.assertNotIn("start_ns", d["events"][0])
+        self.assertEqual([r["parent_id"] for r in d["events"]], [None, 1, 2, 3, 4])
+
+    def test_limit_and_overflow(self):
+        for native in (True, False):
+            with WatchedTimeline(max_hits=2, native=native) as t:
+                recurse(3)
+                recurse(1)
+            self.assertEqual(t.suppressed, 4)
+            self.assertEqual(t.as_dict()["stats"]["incomplete"], 0)
+            with WatchedTimeline(max_user_code_stack_length=1, native=native) as t:
+                recurse(2)
+                recurse(0)
+            self.assertEqual(t.suppressed, 2)
+            self.assertEqual([r["parent_id"] for r in t.events], [None, None])
+            with WatchedTimeline(native=native) as t:
+                for _ in range(1025):
+                    recurse(1)
+            self.assertEqual(len(t.events), 2050)
+            self.assertEqual(t.events[-1]["parent_id"], 2049)
+
+    def test_thread_exception_and_resume(self):
+        @watch
+        def gen():
+            try:
+                yield 1
+            except ValueError:
+                yield 2
+
+        for native in (True, False):
+            with WatchedTimeline(native=native) as t:
+                thread = threading.Thread(target=recurse, args=(1,))
+                thread.start()
+                thread.join()
+                with self.assertRaises(ValueError):
+                    fail()
+                it = gen()
+                next(it)
+                it.throw(ValueError)
+                it.close()
+                recurse(0)
+            self.assertEqual(len({r["thread_id"] for r in t.events}), 2)
+            self.assertEqual(t.as_dict()["stats"]["incomplete"], 0)
+            self.assertFalse(t.errors)
+            self.assertEqual(
+                [r["parent_id"] for r in t.events],
+                [None, 1, None, None, None, None, None],
+            )
+
+    def test_async(self):
+        @watch
+        async def f():
+            await asyncio.sleep(0)
+
+        with WatchedTimeline() as t:
+            asyncio.run(f())
+        self.assertEqual([r["parent_id"] for r in t.events], [None, None])
+        self.assertEqual(t.as_dict()["stats"]["incomplete"], 0)
+
+    def test_inside_stop(self):
+        @watch
+        def stop(t):
+            t.stop()
+
+        with WatchedTimeline() as t:
+            stop(t)
+        self.assertEqual(t.as_dict()["stats"]["incomplete"], 1)
+        with self.assertRaises(RuntimeError):
+            t.start()
+
+    def test_profile_fallback(self):
+        prev = sys.getprofile()
+        busy = patch.object(WatchedTimeline, "_claim_tool_id", side_effect=RuntimeError)
+        with busy, WatchedTimeline() as t:
+            recurse(1)
+        self.assertEqual(t.backend, "profile")
+        self.assertIs(prev, sys.getprofile())
+        self.assertEqual(len(t.events), 2)
+
+    @unittest.skipUnless(hasattr(sys, "monitoring"), "monitoring only")
+    def test_release(self):
+        mon = sys.monitoring
+        with WatchedTimeline() as a:
+            tool = a._tool_id
+            with WatchedTimeline() as b:
+                recurse(0)
+            recurse(1)
+        self.assertIsNone(mon.get_tool(tool))
+        self.assertEqual([len(a.events), len(b.events)], [3, 1])
+        mon.use_tool_id(tool, "test")
+        try:
+            self.assertFalse(mon.get_local_events(tool, recurse.__code__))
+            self.assertFalse(mon.get_events(tool))
+        finally:
+            mon.free_tool_id(tool)
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "demo.py"
+            path.write_text(
+                "from callwatch import watch\n@watch\ndef abc(): pass\nabc()\n"
+            )
+
+            def run(*flags):
+                return subprocess.run(
+                    [sys.executable, "-m", "callwatch", *flags, str(path)],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+
+            for flag in ("--watched", "--sequence"):
+                p = run(flag, "--strict")
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(
+                    [e["target"] for e in json.loads(p.stdout)["events"]],
+                    ["__main__:abc"],
+                )
+            for flag in ("--metadata", "--all", "--operators"):
+                self.assertEqual(run("--watched", flag).returncode, 2)
+            path.write_text("pass")
+            self.assertEqual(run("--watched", "--strict").returncode, 3)

@@ -4,6 +4,51 @@
 
 默认只记录用户代码：代码对象所在文件不在标准库、`site-packages` 或 callwatch 自身目录；user-code 帧超过 32 的栈整条跳过。范围怎么改、过滤器怎么选，分别见「记录范围」和「过滤器」。
 
+## 用装饰器定向计时
+
+在要分析的 Python 函数上加一行 `@watch`。它登记代码对象并返回原函数，不增加包装调用。也可以在程序入口使用 `watch(SomeClass.forward)` 登记已导入的方法，无需修改依赖库。只登记、未启动采集时不会安装探针。
+
+```python
+from callwatch import watch
+
+@watch
+def estimate(n):
+    return sum(range(n))
+
+@watch
+def forward(n):
+    return estimate(n) + 1
+
+forward(100)
+```
+
+保存为 `example.py`，用以下命令分别查看耗时与顺序。
+
+```bash
+python -m callwatch --watched --strict -o timing.json example.py
+python -m callwatch.trace timing.json timing.trace.json
+python -m callwatch --sequence -o sequence.json example.py
+```
+
+在 Python 中也可以通过上下文管理器启用。按 `self_ns` 排序时，未标记的子调用和阻塞等待都归入最近的已记录函数。定位热点时可以继续标记这些子调用。
+
+```python
+from callwatch.watched import WatchedTimeline
+
+with WatchedTimeline() as recording:
+    forward(100)
+
+summary = recording.as_dict()["summary"]
+for name, row in sorted(summary.items(), key=lambda item: -item[1]["self_ns"]):
+    print(name, row["calls"], row["self_ns"] / 1e6, "ms")
+```
+
+- `--watched` 输出 `callwatch/timeline-1`，包含文件、定义行号、线程、最近已记录父事件、起止时间与自身耗时。为降低开销，不获取调用方行号或 asyncio 任务 ID。协程和生成器每次恢复单独计一段。事件在停止时转换为 Python 字典。
+- `--sequence` 等价于 `WatchedTimeline(sequence=True)`，输出 `callwatch/sequence-1`。只记录标记函数的入口顺序、嵌套关系及次数，不为每次调用读取时钟。该格式不支持按时间轴导出。
+- 两种模式均按代码对象选取，同一函数的多个实例或共享代码的闭包会一起命中。带包装装饰器时建议把 `@watch` 放在紧挨函数定义的位置。只支持 Python 函数或方法。没有命中时可通过 `--strict` 获得退出码 3。用 `--max-hits` 约束记录量，超限事件计入 `stats.suppressed`。`stats.calls` 在这两个模式中仅统计被标记的调用。
+- Python 3.12+ 通过 `sys.monitoring` 对标记函数开启局部监听，异常展开和生成器 throw 事件需要全局监听后筛选。支持原生扩展的 POSIX CPython 环境默认使用 `local_c`，扩展未构建或指定 `--filter=python` 时使用 `local_python`。缺少 monitoring 或工具槽位占用时回退到 `profile`。实际后端见 JSON 的 `backend`。旧版 Python 的回退仅覆盖当前线程和之后新建的 threading 线程。
+- 需要发现未标记函数、解析参数或采集算子时，单独使用下方常规模式。定向采集与 `--all`、`--allowed-dirs`、`--metadata`、`--pytorch` 和 `--operators` 互斥。详见[定向采集基准](benchmarks/README.md#定向采集对照)。
+
 ## 函数计时与执行时序
 
 以下四个开关逐级增加采集内容，任选一个即可。不开启时沿用原来的调用栈和 `callwatch/1` 输出。建议使用 `-o` 将探针输出与被测程序的 stdout 分开。

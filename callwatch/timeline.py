@@ -285,6 +285,9 @@ class Timeline(Recorder):
             entry["calls"] += 1
             entry["duration_ns"] += row["duration_ns"]
             entry["self_ns"] += row["self_ns"]
+        return self._report(summary, incomplete)
+
+    def _report(self, summary, incomplete):
         return {
             "format": "callwatch/timeline-1",
             "clock": "perf_counter_ns",

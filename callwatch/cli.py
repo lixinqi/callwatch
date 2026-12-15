@@ -33,8 +33,10 @@ what to record:
       --all            record every call, including the standard library and
                        third-party packages (default: user code only)
 
-execution timeline (JSON, Python filter, one event per call segment):
+execution timeline (JSON, one event per call segment):
       --timing         record duration, self time, parent IDs and execution order
+      --watched        time only @callwatch.watch functions (implies --timing)
+      --sequence       marked calls in entry order, without timestamps
       --metadata       also summarize argument and result types (implies --timing)
       --pytorch        include tensor metadata and module paths (implies --metadata)
       --operators      include GEMM and SDPA logical work (implies --pytorch)
@@ -92,6 +94,8 @@ class Options:
     show_help: bool = False
     show_version: bool = False
     timing: bool = False
+    watched: bool = False
+    sequence: bool = False
     metadata: bool = False
     pytorch: bool = False
     operators: bool = False
@@ -152,6 +156,11 @@ def parse_args(argv: List[str]) -> Options:
             continue
         if token in ("-s", "--source"):
             opts.source = True
+            index += 1
+            continue
+        if token in ("--watched", "--sequence"):
+            opts.watched = True
+            opts.sequence |= token == "--sequence"
             index += 1
             continue
         if token in ("--timing", "--metadata", "--pytorch", "--operators"):
@@ -285,6 +294,12 @@ def _validate(opts: Options) -> None:
         raise UsageError(
             f"unknown --filter {opts.filter_name!r}; use auto, python, c_portable or c_native"
         )
+    if opts.watched:
+        if opts.metadata or opts.allowed_dirs or opts.all_functions:
+            raise UsageError("watched mode cannot be combined with metadata, plugins or path scopes")
+        if opts.sequence and opts.timing:
+            raise UsageError("--sequence and --timing are mutually exclusive")
+        opts.timing = True
     if opts.timing:
         if opts.filter_name not in ("auto", "python"):
             raise UsageError("timelines require --filter=python")
@@ -440,6 +455,7 @@ def _main(argv: List[str]) -> int:
     else:
         matcher = UserCodeMatcher(_TOOL_DIR)
 
+    native_watch = opts.filter_name == "auto"
     try:
         _validate(opts)
     except UsageError as exc:
@@ -452,8 +468,12 @@ def _main(argv: List[str]) -> int:
         print(f"callwatch: {exc}", file=sys.stderr)
         return 2
     recorder_type = Recorder
-    extra = {}
-    if opts.timing:
+    extra = {"matcher": matcher}
+    if opts.watched:
+        from .watched import WatchedTimeline
+        recorder_type = WatchedTimeline
+        extra = {"native": native_watch, "sequence": opts.sequence}
+    elif opts.timing:
         from .timeline import Timeline
         recorder_type = Timeline
         extra["metadata"] = opts.metadata
@@ -479,7 +499,6 @@ def _main(argv: List[str]) -> int:
 
     try:
         recorder = recorder_type(
-            matcher,
             fmt=opts.fmt,
             dedupe=opts.dedupe,
             source=opts.source,
