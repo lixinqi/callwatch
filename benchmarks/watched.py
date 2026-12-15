@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from time import perf_counter_ns
 
-from inputs.work import leaf, loop
+from inputs.work import count_errors, leaf, loop, make_batch, summarize
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -47,23 +47,17 @@ def check(events, functions, groups, children, timed):
                 previous = last
 
 
-def measure(model):
-    if model:
-        import torch
-        from inputs.model import Block, Network
-
-        torch.set_num_threads(1)
-        torch.set_grad_enabled(False)
-        torch.manual_seed(42)
-        net = Network().eval()
-        x = torch.randn(1, 128, 256)
-        functions = [Network.forward, Block.forward]
+def measure(batch_case):
+    if batch_case:
+        batch = make_batch()
+        functions = [summarize, count_errors]
         groups, children = 50, 4
 
         def work():
+            total = 0
             for _ in range(groups):
-                y = net(x)
-            return y
+                total += summarize(batch)
+            return total
     else:
         functions = [loop, leaf]
         groups, children = 1, 200000
@@ -118,7 +112,7 @@ def measure(model):
                 if rec:
                     rec.finish()
                 t4 = perf_counter_ns()
-                assert torch.equal(ref, out) if model else ref == out
+                assert ref == out
                 row = rows[mode]
                 if rec:
                     assert not rec.suppressed and not rec._disabled
@@ -182,8 +176,7 @@ if __name__ == "__main__":
                 "python": platform.python_version(),
                 "platform": platform.platform(),
                 "micro": measure(False),
-                "model": measure(True),
-                "torch": str(sys.modules["torch"].__version__),
+                "batch": measure(True),
             },
             separators=(",", ":"),
         )

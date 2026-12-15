@@ -13,12 +13,7 @@ from callwatch.cli import main
 from callwatch.trace import chrome_trace
 from callwatch.watched import WatchedTimeline
 
-try:
-    import torch
-except ImportError:
-    torch = None
-
-NAMES = ("sequence", "watched", "metadata", "pytorch", "operators")
+NAMES = ("sequence", "watched", "metadata")
 
 
 def check_stacks(test, before, after):
@@ -49,34 +44,16 @@ class DimensionTests(unittest.TestCase):
         self.assertNotIn("clock", trace.as_dict())
         self.assertFalse(trace.errors)
 
-    def test_no_torch_for_python_only(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            demo = Path(tmp) / "demo.py"
-            demo.write_text("import sys\nassert 'torch' not in sys.modules\n")
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "callwatch",
-                    "--sequence",
-                    "--watched",
-                    "--metadata",
-                    str(demo),
-                ],
-                capture_output=True,
-                check=True,
-            )
-
-    @unittest.skipIf(torch is None, "requires torch")
     def test_all_cli_combinations(self):
         with tempfile.TemporaryDirectory() as tmp:
             demo = Path(tmp) / "demo.py"
             out = Path(tmp) / "out.json"
             demo.write_text(
-                "from callwatch import watch\nimport torch\n"
-                "class M(torch.nn.Module):\n"
-                "    @watch\n    def forward(self, x, label): return torch.mm(x, x)\n"
-                "M()(torch.ones(2, 2), 'not-in-report')\n"
+                "from callwatch import watch\n"
+                "class Parser:\n"
+                "    @watch\n"
+                "    def parse(self, x, label): return x.split(',')\n"
+                "Parser().parse('one,two', 'not-in-report')\n"
             )
             for bits in itertools.product((False, True), repeat=len(NAMES)):
                 enabled = [k for k, v in zip(NAMES, bits) if v]
@@ -104,8 +81,6 @@ class DimensionTests(unittest.TestCase):
                         ("sequence", ["ordinal", "parent_id"]),
                         ("watched", ["start_ns", "end_ns", "duration_ns", "self_ns"]),
                         ("metadata", ["inputs", "output", "caller_line"]),
-                        ("pytorch", ["module_paths", "tensor_inputs", "tensor_output"]),
-                        ("operators", ["operators"]),
                     ):
                         for key in fields:
                             self.assertEqual(key in row, mode in enabled, key)
@@ -116,15 +91,34 @@ class DimensionTests(unittest.TestCase):
                         self.assertNotIn("duration_ns", data["summary"][row["target"]])
                         with self.assertRaises(ValueError):
                             chrome_trace(data)
-                    if "pytorch" in enabled:
-                        self.assertEqual(set(row["tensor_inputs"]), {"x"})
-                        self.assertEqual(row["tensor_output"][0]["shape"], [2, 2])
                     if "metadata" in enabled:
-                        self.assertEqual(row["inputs"]["x"], {"type": "Tensor"})
-                    if "operators" in enabled:
-                        (op,) = row["operators"]
-                        self.assertNotIn("inputs", op)
-                        self.assertEqual(op["workload"]["logical_flops"], 16)
+                        self.assertEqual(
+                            row["inputs"]["x"], {"type": "str", "length": 7}
+                        )
+                        self.assertEqual(row["output"]["length"], 2)
+                        self.assertNotIn("one,two", out.read_text())
+
+    def test_without_site_packages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            demo = Path(tmp) / "demo.py"
+            demo.write_text("def parse(s): return s.split(',')\nparse('a,b')\n")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-S",
+                    "-m",
+                    "callwatch",
+                    *(f"--{k}" for k in NAMES),
+                    str(demo),
+                ],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["features"], list(NAMES))
+            self.assertEqual(report["stacks"]["format"], "callwatch/1")
+            self.assertEqual(report["events"][-1]["output"]["length"], 2)
 
 
 class StackCompatibilityTests(unittest.TestCase):

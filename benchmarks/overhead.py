@@ -2,7 +2,6 @@
 
 import argparse
 import gc
-import hashlib
 import json
 import platform
 import subprocess
@@ -22,9 +21,6 @@ MODES = [
     "old-every",
     "directory",
     "metadata",
-    "pytorch",
-    "operators",
-    "both",
 ]
 
 
@@ -37,21 +33,12 @@ def measure(args):
     from callwatch.recorder import Recorder
 
     assert Path(callwatch.__file__).resolve().parent == root.resolve() / "callwatch"
-    from inputs.work import loop
+    from inputs.work import loop, make_batch, summarize
 
     mode = args.worker
     kind = _choose_filter(Options()) if mode.endswith("-auto") else "python"
     env = {"python": platform.python_version(), "platform": platform.platform()}
-    if "torch" in args.cases:
-        import torch
-        from inputs.model import Network
-
-        env["torch"] = str(torch.__version__)
-        torch.set_num_threads(1)
-        torch.manual_seed(42)
-        torch.set_grad_enabled(False)
-        model = Network().eval()
-        x = torch.randn(1, 128, 256)
+    batch = make_batch()
 
     def recorder(case, stream):
         if mode == "off":
@@ -73,27 +60,22 @@ def measure(args):
             stream=stream,
             watched=mode == "directory",
             metadata=mode == "metadata",
-            pytorch=mode in ("pytorch", "both"),
-            operators=mode in ("operators", "both"),
         )
 
     def run(case):
-        if case != "torch":
+        if case != "batch":
             return loop(args.calls)
-        for _ in range(args.forwards):
-            result = model(x)
+        result = 0
+        for _ in range(args.batches):
+            result += summarize(batch)
         return result
 
     rows = {}
     for case in args.cases:
-        if case != "torch" and mode in ("pytorch", "operators", "both", "old-every"):
+        if case != "batch" and mode == "old-every":
             continue
-        # Initialize BLAS and any lazy dispatch caches outside measurements.
         reference = run(case)
-        if case == "torch":
-            checksum = hashlib.sha256(reference.numpy().tobytes()).hexdigest()
-        else:
-            checksum = str(reference)
+        checksum = str(reference)
         samples = []
         for repeat in range(args.repeats + 1):
             gc.collect()
@@ -113,22 +95,7 @@ def measure(args):
                         assert (
                             not rec.errors and not rec.as_dict()["stats"]["incomplete"]
                         )
-                if case == "torch":
-                    assert torch.equal(reference, result)
-                    if mode in ("operators", "both"):
-                        work = [
-                            op["workload"]
-                            for e in rec.events
-                            for op in e.get("operators", [])
-                        ]
-                        assert len(work) == args.forwards * 4 * 3
-                        assert sum(
-                            w["logical_flops"] for w in work
-                        ) == args.forwards * 4 * (
-                            2 * 128 * 256 * (768 + 256) + 4 * 4 * 128 * 128 * 64
-                        )
-                else:
-                    assert reference == result
+                assert reference == result
                 if repeat:
                     samples.append(elapsed / 1e6)
                 if repeat == args.repeats:
@@ -163,12 +130,12 @@ def main():
     parser.add_argument(
         "--cases",
         nargs="+",
-        choices=["miss", "hit", "torch"],
-        default=["miss", "hit", "torch"],
+        choices=["miss", "hit", "batch"],
+        default=["miss", "hit", "batch"],
     )
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--calls", type=int, default=200000)
-    parser.add_argument("--forwards", type=int, default=50)
+    parser.add_argument("--batches", type=int, default=50)
     args = parser.parse_args()
     if args.worker:
         print(json.dumps(measure(args)))
@@ -176,15 +143,10 @@ def main():
     report = {
         "repeats": args.repeats,
         "calls": args.calls,
-        "forwards": args.forwards,
+        "batches": args.batches,
         "modes": {},
     }
     for mode in MODES:
-        if (
-            mode in ("pytorch", "operators", "both", "old-every")
-            and "torch" not in args.cases
-        ):
-            continue
         out = subprocess.check_output(
             [sys.executable, __file__, *sys.argv[1:], "--worker", mode], text=True
         )

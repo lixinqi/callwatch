@@ -1,532 +1,147 @@
 {
   "python": "3.12.14",
-  "torch": "2.15.0",
   "platform": "macOS-26.6.2-arm64-arm-64bit",
   "modes": {
     "off": {
       "samples_ms": [
-        34.034208,
-        33.990791,
-        34.015625,
-        34.072292,
-        31.946208,
-        32.109458,
-        32.18725
+        6.601167,
+        6.766125,
+        6.602209,
+        6.714083,
+        6.653791,
+        6.615375,
+        6.739625
       ],
-      "median_ms": 33.990791,
+      "median_ms": 6.653791,
       "delta_pct": 0.0
     },
     "stacks": {
       "samples_ms": [
-        34.252125,
-        34.298917,
-        34.121417,
-        32.561542,
-        32.211208,
-        32.544708,
-        32.162583
+        6.913167,
+        6.659375,
+        6.672958,
+        6.635792,
+        6.662333,
+        6.67275,
+        6.637375
       ],
       "records": 2,
       "unique_stacks": 2,
       "stack_hits": 250,
-      "median_ms": 32.561542,
-      "delta_pct": -4.2
+      "median_ms": 6.662333,
+      "delta_pct": 0.13
     },
     "sequence": {
       "samples_ms": [
-        34.641875,
-        34.294708,
-        34.340959,
-        34.326,
-        32.6505,
-        32.174625,
-        32.5655
+        6.681792,
+        6.647875,
+        6.736875,
+        6.664875,
+        6.605708,
+        6.639542,
+        6.688125
       ],
       "records": 250,
       "unique_stacks": 2,
       "stack_hits": 250,
-      "median_ms": 34.294708,
-      "delta_pct": 0.89
+      "median_ms": 6.664875,
+      "delta_pct": 0.17
     },
     "watched": {
       "samples_ms": [
-        33.589042,
-        34.324041,
-        34.340167,
-        34.400541,
-        34.483834,
-        32.530625,
-        32.210125
+        6.676958,
+        6.722625,
+        6.5725,
+        6.678792,
+        6.609541,
+        6.629625,
+        6.718625
       ],
       "records": 250,
       "unique_stacks": 2,
       "stack_hits": 250,
-      "median_ms": 34.324041,
-      "delta_pct": 0.98
+      "median_ms": 6.676958,
+      "delta_pct": 0.35
     },
     "metadata": {
       "samples_ms": [
-        35.830458,
-        35.819083,
-        35.834958,
-        35.951834,
-        36.453667,
-        34.109583,
-        33.915125
+        7.424792,
+        7.480708,
+        7.514583,
+        7.475208,
+        7.535041,
+        7.472833,
+        7.495042
       ],
       "records": 250,
       "unique_stacks": 2,
       "stack_hits": 250,
-      "median_ms": 35.830458,
-      "delta_pct": 5.41
-    },
-    "pytorch": {
-      "samples_ms": [
-        35.455333,
-        36.5025,
-        36.596541,
-        35.767709,
-        37.189708,
-        34.588291,
-        34.6145
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 35.767709,
-      "delta_pct": 5.23
-    },
-    "operators": {
-      "samples_ms": [
-        57.357459,
-        56.278334,
-        61.596375,
-        56.621125,
-        58.617417,
-        54.481416,
-        54.902417
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 56.621125,
-      "delta_pct": 66.58
+      "median_ms": 7.480708,
+      "delta_pct": 12.43
     },
     "sequence+watched": {
       "samples_ms": [
-        34.320625,
-        34.27875,
-        34.26025,
-        34.311458,
-        33.054,
-        32.572292,
-        32.387959
+        6.624125,
+        6.772041,
+        6.579208,
+        6.774541,
+        6.672,
+        6.723375,
+        6.603125
       ],
       "records": 250,
       "unique_stacks": 2,
       "stack_hits": 250,
-      "median_ms": 34.26025,
-      "delta_pct": 0.79
+      "median_ms": 6.672,
+      "delta_pct": 0.27
     },
     "sequence+metadata": {
       "samples_ms": [
-        34.777833,
-        35.918959,
-        35.92425,
-        35.9105,
-        34.219041,
-        33.960125,
-        33.960667
+        7.882,
+        7.4985,
+        7.5765,
+        7.50025,
+        7.441167,
+        7.4965,
+        7.478334
       ],
       "records": 250,
       "unique_stacks": 2,
       "stack_hits": 250,
-      "median_ms": 34.777833,
-      "delta_pct": 2.32
-    },
-    "sequence+pytorch": {
-      "samples_ms": [
-        36.128666,
-        36.414291,
-        36.508542,
-        36.641416,
-        34.224375,
-        34.602042,
-        34.846667
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 36.128666,
-      "delta_pct": 6.29
-    },
-    "sequence+operators": {
-      "samples_ms": [
-        57.562959,
-        55.391542,
-        56.647542,
-        56.120042,
-        54.760875,
-        54.849375,
-        54.242416
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 55.391542,
-      "delta_pct": 62.96
+      "median_ms": 7.4985,
+      "delta_pct": 12.7
     },
     "watched+metadata": {
       "samples_ms": [
-        35.185125,
-        35.78925,
-        35.895083,
-        35.967291,
-        34.139958,
-        34.111542,
-        33.895625
+        7.494042,
+        7.444333,
+        7.47925,
+        7.485125,
+        7.511125,
+        7.488125,
+        7.460042
       ],
       "records": 250,
       "unique_stacks": 2,
       "stack_hits": 250,
-      "median_ms": 35.185125,
-      "delta_pct": 3.51
-    },
-    "watched+pytorch": {
-      "samples_ms": [
-        37.285041,
-        36.53275,
-        36.546542,
-        36.406333,
-        35.579583,
-        34.721375,
-        41.889292
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 36.53275,
-      "delta_pct": 7.48
-    },
-    "watched+operators": {
-      "samples_ms": [
-        55.627542,
-        56.46025,
-        56.795334,
-        56.50675,
-        58.580583,
-        54.733208,
-        54.604833
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 56.46025,
-      "delta_pct": 66.1
-    },
-    "metadata+pytorch": {
-      "samples_ms": [
-        36.994209,
-        36.998417,
-        36.905792,
-        36.879542,
-        35.217625,
-        34.744,
-        34.699
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 36.879542,
-      "delta_pct": 8.5
-    },
-    "metadata+operators": {
-      "samples_ms": [
-        60.659208,
-        57.320625,
-        57.404583,
-        57.352292,
-        55.38175,
-        55.66,
-        55.006334
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 57.320625,
-      "delta_pct": 68.64
-    },
-    "pytorch+operators": {
-      "samples_ms": [
-        59.574542,
-        59.480792,
-        61.108042,
-        59.601041,
-        58.145125,
-        58.485792,
-        57.37575
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 59.480792,
-      "delta_pct": 74.99
+      "median_ms": 7.485125,
+      "delta_pct": 12.49
     },
     "sequence+watched+metadata": {
       "samples_ms": [
-        34.973875,
-        35.730834,
-        35.808417,
-        35.831959,
-        34.889958,
-        33.993792,
-        33.743875
+        7.653,
+        7.484,
+        7.5935,
+        8.379042,
+        7.508708,
+        7.546416,
+        7.479542
       ],
       "records": 250,
       "unique_stacks": 2,
       "stack_hits": 250,
-      "median_ms": 34.973875,
-      "delta_pct": 2.89
-    },
-    "sequence+watched+pytorch": {
-      "samples_ms": [
-        37.100208,
-        36.648416,
-        36.469875,
-        35.658583,
-        34.814834,
-        34.267625,
-        34.559625
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 35.658583,
-      "delta_pct": 4.91
-    },
-    "sequence+watched+operators": {
-      "samples_ms": [
-        55.862583,
-        56.558334,
-        56.908417,
-        57.541792,
-        54.737042,
-        55.109875,
-        54.748333
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 55.862583,
-      "delta_pct": 64.35
-    },
-    "sequence+metadata+pytorch": {
-      "samples_ms": [
-        36.4375,
-        37.106208,
-        37.326458,
-        37.071084,
-        36.838083,
-        34.874959,
-        35.272125
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 36.838083,
-      "delta_pct": 8.38
-    },
-    "sequence+metadata+operators": {
-      "samples_ms": [
-        57.559875,
-        57.218208,
-        57.127375,
-        57.065917,
-        55.865042,
-        55.373292,
-        55.55325
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 57.065917,
-      "delta_pct": 67.89
-    },
-    "sequence+pytorch+operators": {
-      "samples_ms": [
-        58.839875,
-        59.444167,
-        59.685833,
-        60.319666,
-        61.412667,
-        58.094917,
-        57.841625
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 59.444167,
-      "delta_pct": 74.88
-    },
-    "watched+metadata+pytorch": {
-      "samples_ms": [
-        36.801917,
-        36.926666,
-        37.002458,
-        36.861625,
-        35.343417,
-        34.981917,
-        34.986833
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 36.801917,
-      "delta_pct": 8.27
-    },
-    "watched+metadata+operators": {
-      "samples_ms": [
-        56.802,
-        57.041458,
-        57.161542,
-        56.472583,
-        55.748292,
-        55.188042,
-        54.66375
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 56.472583,
-      "delta_pct": 66.14
-    },
-    "watched+pytorch+operators": {
-      "samples_ms": [
-        61.123709,
-        59.594458,
-        59.950292,
-        59.928709,
-        58.180208,
-        87.8835,
-        58.400083
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 59.928709,
-      "delta_pct": 76.31
-    },
-    "metadata+pytorch+operators": {
-      "samples_ms": [
-        59.880208,
-        59.866167,
-        60.121333,
-        63.823167,
-        61.38175,
-        58.751666,
-        58.787416
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 59.880208,
-      "delta_pct": 76.17
-    },
-    "sequence+watched+metadata+pytorch": {
-      "samples_ms": [
-        36.766167,
-        36.876125,
-        37.000125,
-        37.026416,
-        35.268334,
-        34.834458,
-        35.069958
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 36.766167,
-      "delta_pct": 8.17
-    },
-    "sequence+watched+metadata+operators": {
-      "samples_ms": [
-        56.270042,
-        57.060208,
-        57.144625,
-        57.535291,
-        55.228375,
-        55.41325,
-        55.792791
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 56.270042,
-      "delta_pct": 65.54
-    },
-    "sequence+watched+pytorch+operators": {
-      "samples_ms": [
-        61.871375,
-        59.665083,
-        59.610208,
-        59.645917,
-        60.590458,
-        58.088041,
-        57.085916
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 59.645917,
-      "delta_pct": 75.48
-    },
-    "sequence+metadata+pytorch+operators": {
-      "samples_ms": [
-        63.025875,
-        59.612417,
-        60.335709,
-        60.968209,
-        57.814125,
-        58.391625,
-        58.528083
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 59.612417,
-      "delta_pct": 75.38
-    },
-    "watched+metadata+pytorch+operators": {
-      "samples_ms": [
-        60.84725,
-        61.466167,
-        88.557166,
-        60.342334,
-        58.281625,
-        58.818083,
-        59.111958
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 60.342334,
-      "delta_pct": 77.53
-    },
-    "sequence+watched+metadata+pytorch+operators": {
-      "samples_ms": [
-        62.372292,
-        60.210792,
-        60.443791,
-        60.221125,
-        59.274083,
-        58.827709,
-        58.668125
-      ],
-      "records": 250,
-      "unique_stacks": 2,
-      "stack_hits": 250,
-      "median_ms": 60.210792,
-      "delta_pct": 77.14
+      "median_ms": 7.546416,
+      "delta_pct": 13.42
     }
   }
 }

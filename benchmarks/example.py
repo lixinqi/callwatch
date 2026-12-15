@@ -1,35 +1,21 @@
-"""Warm up a small CPU transformer, then trace one forward pass."""
+"""Collect one batch after warmup and verify the underlying result."""
 
 import sys
 from pathlib import Path
 
-import torch
-from inputs.model import Network
+from inputs.work import count_errors, make_batch, summarize
 
-from callwatch.matcher import DirectoryMatcher
+from callwatch import watch
 from callwatch.watched import WatchedTimeline
 
-torch.manual_seed(42)
-torch.set_num_threads(1)
-model = Network().eval()
-x = torch.randn(1, 128, 256)
-scope = DirectoryMatcher([str(Path(__file__).resolve().parent / "inputs")])
-with torch.no_grad():
-    expected = model(x)
+batch = make_batch()
+expected = summarize(batch)
+watch(summarize)
+watch(count_errors)
+with Path(sys.argv[1]).open("w", encoding="utf-8") as stream:
     with WatchedTimeline(
-        scope, sequence=True, watched=True, pytorch=True, operators=True
-    ) as warmup:
-        model(x)
-    with Path(sys.argv[1]).open("w", encoding="utf-8") as stream:
-        with WatchedTimeline(
-            scope,
-            metadata=True,
-            sequence=True,
-            watched=True,
-            pytorch=True,
-            operators=True,
-            stream=stream,
-        ) as trace:
-            actual = model(x)
-        assert torch.equal(actual, expected)
-        trace.finish()
+        sequence=True, watched=True, metadata=True, stream=stream
+    ) as trace:
+        result = summarize(batch)
+    assert result == expected == 200
+    trace.finish()

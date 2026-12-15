@@ -8,7 +8,7 @@ import sys
 import threading
 import weakref
 from collections import Counter
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, nullcontext
 from itertools import islice
 from time import monotonic_ns
 
@@ -131,18 +131,6 @@ class Plugin:
         pass
 
 
-def optional_plugins(pytorch, operators):
-    """Load only the requested PyTorch adapters."""
-    if pytorch:
-        from .pytorch import TorchPlugin
-
-        yield TorchPlugin()
-    if operators:
-        from .operators.torch_backend import OperatorPlugin
-
-        yield OperatorPlugin()
-
-
 class WatchedTimeline(Recorder):
     """Auto-select marked functions or capture all Python calls if none are marked."""
 
@@ -152,8 +140,6 @@ class WatchedTimeline(Recorder):
         *,
         sequence=False,
         watched=None,
-        pytorch=False,
-        operators=False,
         native=True,
         metadata=False,
         plugins=(),
@@ -175,7 +161,7 @@ class WatchedTimeline(Recorder):
             stack_matcher = matcher
         self.stacks = Recorder(stack_matcher, full=full, **options)
         self._stacks_started = False
-        plugins = [*plugins, *optional_plugins(pytorch, operators)]
+        plugins = tuple(plugins)
         # An empty Python context retains its original duration-only default.
         self.watched = (
             not (sequence or metadata or plugins) if watched is None else watched
@@ -199,11 +185,9 @@ class WatchedTimeline(Recorder):
         self.scope = matcher.scope if matcher is not None else "all"
         self._native_requested = native and kwargs.get("filter") != "python"
         self.metadata = metadata
-        self.plugins = tuple(plugins)
+        self.plugins = plugins
         self._rich = bool(metadata or self.plugins)
         self._contexts = ExitStack()
-        self._local = threading.local()
-        self._describing = threading.local()
         self._extras = {}
         self._codes = {}
         self._buffer = None
@@ -242,7 +226,6 @@ class WatchedTimeline(Recorder):
             if self._mon is not None:
                 self._mon.set_events(self._tool_id, 0)
             self.scope = "watched"
-            self._end_worker_scope()
             self._codes.clear()
             self._extras.clear()
             self.errors.clear()
@@ -270,7 +253,6 @@ class WatchedTimeline(Recorder):
         if not self._running:
             if threading.get_ident() != self._owner:
                 sys.setprofile(self._prev_thread_profile)
-                self._end_worker_scope()
             return
         # A single profile hook fans out to the original stack recorder and
         # the event buffer. Do not install two competing profile callbacks.
@@ -427,7 +409,7 @@ class WatchedTimeline(Recorder):
             self.errors[type(plugin).__name__ + "." + action] += 1
 
     def describe(self, value, depth=0):
-        """Bound traversal, never stringify application data or inspect tensor values."""
+        """Bound traversal and avoid stringifying application values."""
         for plugin in self.plugins:
             info = self._invoke(plugin, "describe", value)
             if info is not None:
@@ -444,12 +426,6 @@ class WatchedTimeline(Recorder):
     def _inputs(self, frame):
         return {name: self.describe(value) for name, value in arguments(frame)}
 
-    def _end_worker_scope(self):
-        context = getattr(self._local, "worker_scope", None)
-        if context is not None:
-            self._local.worker_scope = None
-            context.close()
-
     def _on_begin(self, code, offset):
         self._rich_begin(sys._getframe(1))
 
@@ -465,18 +441,7 @@ class WatchedTimeline(Recorder):
         if not index:
             return
         row = self._extras[index] = {}
-        local = self._local
         try:
-            self._describing.active = True
-            if (
-                self.plugins
-                and threading.get_ident() != self._owner
-                and not getattr(local, "worker_scope", None)
-            ):
-                local.worker_scope = ExitStack()
-                for plugin in self.plugins:
-                    if hasattr(plugin, "worker_scope"):
-                        local.worker_scope.enter_context(plugin.worker_scope(self))
             for plugin in self.plugins:
                 self._invoke(plugin, "on_call", frame, row)
             if self.metadata:
@@ -493,8 +458,6 @@ class WatchedTimeline(Recorder):
                         row["task_id"] = id(task)
         except Exception as exc:  # noqa: BLE001 - metadata must not affect execution
             self.errors[type(exc).__name__] += 1
-        finally:
-            self._describing.active = False
 
     def _rich_end(self, frame, result):
         code = frame.f_code
@@ -508,32 +471,12 @@ class WatchedTimeline(Recorder):
         if row is None:
             return
         try:
-            self._describing.active = True
             if self.metadata:
                 row["output"] = self.describe(result)
             for plugin in self.plugins:
                 self._invoke(plugin, "on_return", result, row)
         except Exception as exc:  # noqa: BLE001 - best effort summaries
             self.errors[type(exc).__name__] += 1
-        finally:
-            self._describing.active = False
-            if self.plugins and not self._buffer.current():
-                self._end_worker_scope()
-
-    @contextmanager
-    def pause_operators(self):
-        local = self._describing
-        old = getattr(local, "active", False)
-        local.active = True
-        try:
-            yield
-        finally:
-            local.active = old
-
-    def current_event(self):
-        if self._running and not getattr(self._describing, "active", False):
-            return self._extras.get(self._buffer.current())
-        return None
 
     def stop(self):
         if not self._running:

@@ -37,8 +37,6 @@ optional event fields (added to the original stack report):
       --sequence       entry order and recorded parent ID
       --watched        start, end, inclusive and self time
       --metadata       argument and result types, caller line and available task ID
-      --pytorch        tensor descriptors and module paths
-      --operators      supported GEMM and SDPA logical work
   JSON includes the original callwatch/1 report under stacks. Markers only
   narrow the extra events, never the stack report. Unmarked events cover all
   Python calls. Explicit --all or --allowed-dirs overrides automatic selection.
@@ -99,12 +97,10 @@ class Options:
     watched: bool = False
     sequence: bool = False
     metadata: bool = False
-    pytorch: bool = False
-    operators: bool = False
 
     @property
     def event_mode(self):
-        return self.sequence or self.watched or self.metadata or self.pytorch or self.operators
+        return self.sequence or self.watched or self.metadata
 
 
 def _value(argv: List[str], index: int, option: str) -> str:
@@ -164,7 +160,7 @@ def parse_args(argv: List[str]) -> Options:
             opts.source = True
             index += 1
             continue
-        if token in ("--sequence", "--watched", "--metadata", "--pytorch", "--operators"):
+        if token in ("--sequence", "--watched", "--metadata"):
             setattr(opts, token[2:], True)
             index += 1
             continue
@@ -466,7 +462,7 @@ def _main(argv: List[str]) -> int:
     recorder_type = Recorder
     extra = {"matcher": matcher}
     if opts.event_mode:
-        from .watched import WatchedTimeline, optional_plugins
+        from .watched import WatchedTimeline
 
         recorder_type = WatchedTimeline
         extra = {
@@ -475,11 +471,6 @@ def _main(argv: List[str]) -> int:
             "watched": opts.watched,
             "metadata": opts.metadata,
         }
-        try:
-            extra["plugins"] = list(optional_plugins(opts.pytorch, opts.operators))
-        except ImportError as exc:
-            print(f"callwatch: install callwatch[pytorch] for this mode: {exc}", file=sys.stderr)
-            return 2
     if opts.max_user_code_stack_length is not None:
         extra["max_user_code_stack_length"] = opts.max_user_code_stack_length
     output_handle = None

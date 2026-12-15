@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 
 from callwatch.matcher import DirectoryMatcher
-from callwatch.operators import attention, gemm
 from callwatch.recorder import Recorder
 from callwatch.watched import Plugin, WatchedTimeline
 
@@ -167,17 +166,6 @@ class Tests(unittest.TestCase):
         )
         self.assertEqual(p.returncode, 0)
         self.assertEqual(json.loads(p.stdout)["stacks"]["filter"], "python")
-
-    def test_flops(self):
-        self.assertEqual(
-            gemm((3, 1, 4, 5), (2, 5, 7))["logical_flops"], 2 * 6 * 4 * 5 * 7
-        )
-        self.assertEqual(gemm([2, 3], [7, 3], transpose_b=True)["logical_flops"], 84)
-        with self.assertRaises(ValueError):
-            gemm([2, 3], [4, 5])
-        args = ([3, 32, 384, 128], [3, 8, 26, 128], [3, 8, 26, 128])
-        self.assertEqual(attention(*args)["logical_flops"], 4 * 3 * 32 * 384 * 26 * 128)
-        self.assertIsNone(attention(*args, causal=True)["logical_flops"])
 
     def test_export(self):
         from callwatch.trace import chrome_trace
