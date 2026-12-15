@@ -52,8 +52,6 @@ def measure(args):
         torch.set_grad_enabled(False)
         model = Network().eval()
         x = torch.randn(1, 128, 256)
-    if mode in ("pytorch", "operators", "both"):
-        from callwatch.pytorch import TorchPlugin
 
     def recorder(case, stream):
         if mode == "off":
@@ -70,21 +68,13 @@ def measure(args):
             )
         from callwatch.watched import WatchedTimeline
 
-        plugins = (
-            [
-                TorchPlugin(
-                    operators=mode in ("operators", "both"),
-                    modules=mode in ("pytorch", "both"),
-                )
-            ]
-            if mode in ("pytorch", "operators", "both")
-            else []
-        )
         return WatchedTimeline(
             matcher,
             stream=stream,
-            metadata=mode in ("metadata", "pytorch", "both"),
-            plugins=plugins,
+            watched=mode == "directory",
+            metadata=mode == "metadata",
+            pytorch=mode in ("pytorch", "both"),
+            operators=mode in ("operators", "both"),
         )
 
     def run(case):
@@ -120,7 +110,9 @@ def measure(args):
                     sys.setprofile(None)
                     assert not rec.suppressed and not rec._disabled
                     if hasattr(rec, "errors"):
-                        assert not rec.errors and all("end_ns" in e for e in rec.events)
+                        assert (
+                            not rec.errors and not rec.as_dict()["stats"]["incomplete"]
+                        )
                 if case == "torch":
                     assert torch.equal(reference, result)
                     if mode in ("operators", "both"):

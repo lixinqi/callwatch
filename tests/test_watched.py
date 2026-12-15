@@ -34,7 +34,7 @@ class WatchedTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             watch(len)
         for native in (True, False):
-            with WatchedTimeline(native=native) as t:
+            with WatchedTimeline(native=native, watched=True, sequence=True) as t:
                 unmarked()
                 recurse(1)
             data = t.as_dict()
@@ -90,12 +90,14 @@ class WatchedTests(unittest.TestCase):
                 recurse(1)
             self.assertEqual(t.suppressed, 4)
             self.assertEqual(t.as_dict()["stats"]["incomplete"], 0)
-            with WatchedTimeline(max_user_code_stack_length=1, native=native) as t:
+            with WatchedTimeline(
+                max_user_code_stack_length=1, native=native, sequence=True
+            ) as t:
                 recurse(2)
                 recurse(0)
             self.assertEqual(t.suppressed, 2)
             self.assertEqual([r["parent_id"] for r in t.events], [None, None])
-            with WatchedTimeline(native=native) as t:
+            with WatchedTimeline(native=native, watched=True, sequence=True) as t:
                 for _ in range(1025):
                     recurse(1)
             self.assertEqual(len(t.events), 2050)
@@ -110,7 +112,7 @@ class WatchedTests(unittest.TestCase):
                 yield 2
 
         for native in (True, False):
-            with WatchedTimeline(native=native) as t:
+            with WatchedTimeline(native=native, watched=True, sequence=True) as t:
                 thread = threading.Thread(target=recurse, args=(1,))
                 thread.start()
                 thread.join()
@@ -134,7 +136,7 @@ class WatchedTests(unittest.TestCase):
         async def f():
             await asyncio.sleep(0)
 
-        with WatchedTimeline() as t:
+        with WatchedTimeline(sequence=True) as t:
             asyncio.run(f())
         self.assertEqual([r["parent_id"] for r in t.events], [None, None])
         self.assertEqual(t.as_dict()["stats"]["incomplete"], 0)
@@ -210,7 +212,15 @@ class WatchedTests(unittest.TestCase):
             def capture(code, *flags):
                 path.write_text(code)
                 p = subprocess.run(
-                    [sys.executable, "-m", "callwatch", "--watched", *flags, str(path)],
+                    [
+                        sys.executable,
+                        "-m",
+                        "callwatch",
+                        "--watched",
+                        "--sequence",
+                        *flags,
+                        str(path),
+                    ],
                     text=True,
                     capture_output=True,
                     check=True,
@@ -263,7 +273,7 @@ class WatchedTests(unittest.TestCase):
         self.assertEqual(t.as_dict()["stats"]["incomplete"], 0)
 
     def test_global_selection_does_not_capture_callwatch(self):
-        with WatchedTimeline(full=True) as t:
+        with WatchedTimeline(full=True, sequence=True) as t:
             unmarked()
         self.assertEqual([e["parent_id"] for e in t.events], [None, 1])
         self.assertEqual(t.as_dict()["scope"], "all")

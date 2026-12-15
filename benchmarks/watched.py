@@ -27,8 +27,9 @@ def check(events, functions, groups, children, timed):
     for i, event in enumerate(events):
         pos = i % (children + 1)
         assert event["id"] == i + 1 and event["target"] == names[bool(pos)]
-        assert event["parent_id"] == (i + 1 - pos if pos else None)
+        assert ("parent_id" in event) == (not timed)
         if not timed:
+            assert event["parent_id"] == (i + 1 - pos if pos else None)
             assert "start_ns" not in event
             continue
         start, end = event["start_ns"], event["end_ns"]

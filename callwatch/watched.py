@@ -103,6 +103,17 @@ class _PythonBuffer:
         return iter(self.rows)
 
 
+def arguments(frame):
+    """Only formal parameters. Never return the frame itself."""
+    code = frame.f_code
+    count = code.co_argcount + code.co_kwonlyargcount
+    count += bool(code.co_flags & 4) + bool(code.co_flags & 8)
+    local = frame.f_locals
+    for name in code.co_varnames[:count]:
+        if name in local:
+            yield name, local[name]
+
+
 class Plugin:
     """Optional extension. Return JSON primitives only. Hooks run in the application."""
 
@@ -119,6 +130,18 @@ class Plugin:
         pass
 
 
+def optional_plugins(pytorch, operators):
+    """Load only the requested PyTorch adapters."""
+    if pytorch:
+        from .pytorch import TorchPlugin
+
+        yield TorchPlugin()
+    if operators:
+        from .operators.torch_backend import OperatorPlugin
+
+        yield OperatorPlugin()
+
+
 class WatchedTimeline(Recorder):
     """Auto-select marked functions or capture all Python calls if none are marked."""
 
@@ -127,6 +150,9 @@ class WatchedTimeline(Recorder):
         matcher=None,
         *,
         sequence=False,
+        watched=None,
+        pytorch=False,
+        operators=False,
         native=True,
         metadata=False,
         plugins=(),
@@ -138,9 +164,26 @@ class WatchedTimeline(Recorder):
         super().__init__(matcher, full=full, **kwargs)
         if self.fmt != "json" or (full and matcher is not None):
             raise ValueError("use JSON and choose at most one explicit scope")
-        if sequence and (metadata or plugins):
-            raise ValueError("sequence cannot collect metadata or plugins")
+        plugins = [*plugins, *optional_plugins(pytorch, operators)]
+        # An empty Python context retains its original duration-only default.
+        self.watched = (
+            not (sequence or metadata or plugins) if watched is None else watched
+        )
         self.sequence = sequence
+        self.features = [
+            key
+            for key, enabled in (
+                ("sequence", sequence),
+                ("watched", self.watched),
+                ("metadata", metadata),
+            )
+            if enabled
+        ]
+        self.features.extend(p.feature for p in plugins if getattr(p, "feature", None))
+        if len(set(self.features)) != len(self.features):
+            raise ValueError("duplicate collector")
+        if not self.features and not plugins:
+            raise ValueError("select at least one collection dimension")
         self._auto = matcher is None and not full
         self.scope = matcher.scope if matcher is not None else "all"
         self._native_requested = native and kwargs.get("filter") != "python"
@@ -169,18 +212,7 @@ class WatchedTimeline(Recorder):
             return True
         if self.scope == "watched" or self._is_internal(code.co_filename):
             return False
-        if (
-            self.matcher is not None
-            and not self.matcher.match(code)
-            and not (
-                frame is not None
-                and code.co_name == "forward"
-                and any(
-                    hasattr(p, "include_forward") and p.include_forward(frame)
-                    for p in self.plugins
-                )
-            )
-        ):
+        if self.matcher is not None and not self.matcher.match(code):
             return False
         # Native callback misses arrive directly from the monitored frame.
         if frame is None:
@@ -257,9 +289,10 @@ class WatchedTimeline(Recorder):
         cls = Buffer if mon and self._native_requested and Buffer else _PythonBuffer
         selector = self._accept if mon and not local and not self._rich else None
         self._buffer = cls(
-            self.max_hits, self.max_user_code_stack_length, not self.sequence, selector
+            self.max_hits, self.max_user_code_stack_length, self.watched, selector
         )
-        self.origin_ns = self._buffer.origin()
+        if self.watched:
+            self.origin_ns = self._buffer.origin()
         if not mon:
             return
         self.backend = ("local_" if local else "global_") + (
@@ -369,13 +402,7 @@ class WatchedTimeline(Recorder):
         return out
 
     def _inputs(self, frame):
-        code = frame.f_code
-        count = code.co_argcount + code.co_kwonlyargcount
-        count += bool(code.co_flags & 4) + bool(code.co_flags & 8)
-        local = frame.f_locals
-        return {
-            k: self.describe(local[k]) for k in code.co_varnames[:count] if k in local
-        }
+        return {name: self.describe(value) for name, value in arguments(frame)}
 
     def _end_worker_scope(self):
         context = getattr(self._local, "worker_scope", None)
@@ -482,11 +509,11 @@ class WatchedTimeline(Recorder):
                 "target": name,
                 "file": code.co_filename,
                 "line": code.co_firstlineno,
-                "caller_line": None,
                 "thread_id": tid,
-                "parent_id": parent or None,
             }
-            if not self.sequence:
+            if self.sequence:
+                row.update(ordinal=index, parent_id=parent or None)
+            if self.watched:
                 row["start_ns"] = start
                 if end >= 0:
                     duration = end - start
@@ -510,18 +537,23 @@ class WatchedTimeline(Recorder):
         summary = {}
         incomplete = 0
         for row in self.events:
-            if row.get("incomplete") or (not self.sequence and "end_ns" not in row):
+            if row.get("incomplete") or (self.watched and "end_ns" not in row):
                 incomplete += 1
                 continue
             entry = summary.setdefault(row["target"], {"calls": 0})
             entry["calls"] += 1
-            if not self.sequence:
+            if self.watched:
                 for field in ("duration_ns", "self_ns"):
                     entry[field] = entry.get(field, 0) + row[field]
         data = {
-            "format": "callwatch/sequence-1"
-            if self.sequence
-            else "callwatch/timeline-1",
+            "format": (
+                "callwatch/timeline-1"
+                if self.watched
+                else "callwatch/sequence-1"
+                if self.sequence
+                else "callwatch/events-1"
+            ),
+            "features": list(self.features),
             "backend": self.backend,
             "pid": self._pid,
             "scope": self.scope,
@@ -535,7 +567,7 @@ class WatchedTimeline(Recorder):
             "events": self.events,
             "summary": summary,
         }
-        if not self.sequence:
+        if self.watched:
             data.update(clock="monotonic_ns", origin_ns=self.origin_ns)
         return data
 

@@ -33,13 +33,14 @@ what to record:
       --all            record every call, including the standard library and
                        third-party packages (default: user code only)
 
-execution timeline (JSON, one event per call segment):
-      --watched        time all Python calls or only @watch functions when present
-      --sequence       record call order without timestamps, same scope as --watched
-                       explicit --all or --allowed-dirs overrides @watch selection
-      --metadata       add argument and result types (implies --watched)
-      --pytorch        include tensor metadata and module paths (implies --metadata)
-      --operators      independently record GEMM and SDPA work (implies --watched)
+independent event fields (JSON, combine freely):
+      --sequence       entry order and recorded parent ID
+      --watched        start, end, inclusive and self time
+      --metadata       argument and result types, caller line and available task ID
+      --pytorch        tensor descriptors and module paths
+      --operators      supported GEMM and SDPA logical work
+  All five use the same scope: marked functions when present, otherwise all
+  Python calls. Explicit --all or --allowed-dirs overrides automatic selection.
 
 what to show:
   -f, --format FORMAT  text (default), oneline, json
@@ -49,7 +50,7 @@ what to show:
       --max-hits N     stop recording new stacks after N (0 = unlimited)
       --max-user-code-stack-length N
                        skip stacks with more than N user-code frames
-                       (-1 = unlimited; default: 32 for stacks, unlimited for --watched)
+                       (-1 = unlimited; default: 32 for stacks, unlimited for events)
       --keep-bootstrap keep runpy/importlib frames in the stack
       --filter NAME    auto, python, c_portable or c_native (default: auto)
 
@@ -98,6 +99,10 @@ class Options:
     metadata: bool = False
     pytorch: bool = False
     operators: bool = False
+
+    @property
+    def event_mode(self):
+        return self.sequence or self.watched or self.metadata or self.pytorch or self.operators
 
 
 def _value(argv: List[str], index: int, option: str) -> str:
@@ -157,16 +162,8 @@ def parse_args(argv: List[str]) -> Options:
             opts.source = True
             index += 1
             continue
-        if token in ("--watched", "--sequence"):
-            opts.watched = True
-            opts.sequence |= token == "--sequence"
-            index += 1
-            continue
-        if token in ("--metadata", "--pytorch", "--operators"):
-            opts.watched = True
-            opts.metadata |= token in ("--metadata", "--pytorch")
-            opts.pytorch |= token == "--pytorch"
-            opts.operators |= token == "--operators"
+        if token in ("--sequence", "--watched", "--metadata", "--pytorch", "--operators"):
+            setattr(opts, token[2:], True)
             index += 1
             continue
         if token == "--no-dedupe":
@@ -293,16 +290,14 @@ def _validate(opts: Options) -> None:
         raise UsageError(
             f"unknown --filter {opts.filter_name!r}; use auto, python, c_portable or c_native"
         )
-    if opts.watched:
-        if opts.sequence and (opts.metadata or opts.operators):
-            raise UsageError("--sequence cannot be combined with metadata or plugins")
+    if opts.event_mode:
         if opts.filter_name not in ("auto", "python"):
-            raise UsageError("use --filter=auto or --filter=python with --watched")
+            raise UsageError("use --filter=auto or --filter=python for event reports")
         if opts.fmt not in ("text", "json") or opts.source:
-            raise UsageError("watched reports use JSON without source")
+            raise UsageError("event reports use JSON without source")
         opts.fmt = "json"
     if opts.max_user_code_stack_length is None:
-        opts.max_user_code_stack_length = -1 if opts.watched else 32
+        opts.max_user_code_stack_length = -1 if opts.event_mode else 32
     if opts.all_functions:
         if opts.allowed_dirs:
             raise UsageError("--all records every call and cannot be combined with --allowed-dirs")
@@ -464,27 +459,27 @@ def _main(argv: List[str]) -> int:
         return 2
 
     try:
-        filter_name = opts.filter_name if opts.watched else _choose_filter(opts)
+        filter_name = opts.filter_name if opts.event_mode else _choose_filter(opts)
     except UsageError as exc:
         print(f"callwatch: {exc}", file=sys.stderr)
         return 2
     recorder_type = Recorder
     extra = {"matcher": matcher}
-    if opts.watched:
-        from .watched import WatchedTimeline
+    if opts.event_mode:
+        from .watched import WatchedTimeline, optional_plugins
+
         recorder_type = WatchedTimeline
         extra = {
             "matcher": matcher if opts.allowed_dirs else None,
             "sequence": opts.sequence,
+            "watched": opts.watched,
             "metadata": opts.metadata,
         }
-        if opts.pytorch or opts.operators:
-            try:
-                from .pytorch import TorchPlugin
-            except ImportError as exc:
-                print(f"callwatch: install callwatch[pytorch] for tensor tracing: {exc}", file=sys.stderr)
-                return 2
-            extra["plugins"] = [TorchPlugin(operators=opts.operators, modules=opts.pytorch)]
+        try:
+            extra["plugins"] = list(optional_plugins(opts.pytorch, opts.operators))
+        except ImportError as exc:
+            print(f"callwatch: install callwatch[pytorch] for this mode: {exc}", file=sys.stderr)
+            return 2
     output_handle = None
     stream = sys.stdout
     if opts.output:
@@ -529,7 +524,7 @@ def _main(argv: List[str]) -> int:
             )
 
         # Start watched scripts at exec so CLI setup cannot exhaust --max-hits.
-        at_exec = opts.watched and not opts.module
+        at_exec = opts.event_mode and not opts.module
         if not at_exec:
             recorder.start()
         try:
