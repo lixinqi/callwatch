@@ -23,7 +23,7 @@ python -m callwatch --flow --strict -o flow.json examples/process_orders.py
 
 每列表示单独启用该配置。✅ 表示提供，— 表示不额外采集。三个开关可以任意组合。
 
-| 采集能力 | 原版调用栈 | 当前默认 | `--flow` | `--watched` | `--metadata` |
+| 采集能力 | 原版调用栈 | 当前默认 | `--flow` | `--duration` | `--metadata` |
 |---|:---:|:---:|:---:|:---:|:---:|
 | 函数标识、文件和调用位置 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 完整调用帧链（含未标记的中间函数） | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -41,5 +41,9 @@ python -m callwatch --flow --strict -o flow.json examples/process_orders.py
 - [命令行](docs/cli-reference.md) · [Python API](docs/python-api.md) · [插件开发](docs/plugins.md)
 - [架构与采集原理](docs/architecture.md) · [报告格式](docs/report-format.md) · [性能实测](docs/performance.md)
 - [版本变更](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
+
+## 源码导航
+
+[命令行](callwatch/cli.py) · [基础栈](callwatch/recorder.py) · [范围匹配](callwatch/matcher.py) · [事件窗口与插件](callwatch/events.py) · [Trace 导出](callwatch/trace.py) · [栈过滤器](callwatch/_callwatch.c) · [事件缓冲区](callwatch/_event_buffer.c) · [自动化测试](tests/)
 
 使用与代码相同的 Git 提交或发布标签查看文档。开发分支的改动列在变更记录的 Unreleased 部分。

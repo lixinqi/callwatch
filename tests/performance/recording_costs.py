@@ -16,9 +16,9 @@ from workloads.short_calls import leaf, loop
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 from callwatch import watch
+from callwatch.events import EventRecorder
 from callwatch.matcher import DirectoryMatcher
 from callwatch.recorder import Recorder
-from callwatch.watched import WatchedTimeline
 
 
 def check_events(events, functions, groups, children, timed):
@@ -80,8 +80,8 @@ def measure(process_logs):
         "stacks",
         "all",
         "directory",
-        "watched_python",
-        "watched",
+        "marked_duration_python",
+        "duration",
         "flow",
     ]
     results = {mode: {"samples_ms": []} for mode in modes}
@@ -97,12 +97,12 @@ def measure(process_logs):
                         matcher, filter="c_native", fmt="json", stream=stream
                     )
                 elif mode == "all":
-                    recorder = WatchedTimeline(full=True, stream=stream)
+                    recorder = EventRecorder(full=True, stream=stream)
                 elif mode == "directory":
-                    recorder = WatchedTimeline(matcher, stream=stream)
+                    recorder = EventRecorder(matcher, stream=stream)
                 elif mode != "off":
-                    recorder = WatchedTimeline(
-                        native=mode != "watched_python",
+                    recorder = EventRecorder(
+                        native=mode != "marked_duration_python",
                         flow=mode == "flow",
                         stream=stream,
                     )
@@ -121,9 +121,17 @@ def measure(process_logs):
                 assert expected_result == result
                 row = results[mode]
                 if recorder:
-                    assert not recorder.suppressed and not recorder._disabled
-                    row["records"] = len(recorder.hits)
-                    row["backend"] = getattr(recorder, "backend", recorder.filter_name)
+                    assert not recorder.suppressed
+                    row["records"] = len(
+                        recorder.events
+                        if hasattr(recorder, "events")
+                        else recorder.hits
+                    )
+                    row["backend"] = (
+                        recorder.backend
+                        if hasattr(recorder, "backend")
+                        else recorder.filter_name
+                    )
                     stacks = recorder if mode == "stacks" else recorder.stacks
                     assert not stacks.suppressed and not stacks._disabled
                     row["unique_stacks"] = len(stacks.hits)
@@ -131,7 +139,7 @@ def measure(process_logs):
                     if mode == "stacks":
                         assert recorder.total_hits == groups * (children + 1)
                     else:
-                        if mode in ("watched", "flow"):
+                        if mode in ("duration", "flow"):
                             assert recorder.backend == "local_c"
                         assert not recorder.errors
                         if mode == "all":
@@ -142,16 +150,18 @@ def measure(process_logs):
                             ]
                             actual = [
                                 event["target"]
-                                for event in recorder.hits
+                                for event in recorder.events
                                 if event["target"] in names
                             ]
                             assert (
                                 actual == ([names[0]] + [names[1]] * children) * groups
                             )
-                            assert all(event["self_ns"] >= 0 for event in recorder.hits)
+                            assert all(
+                                event["self_ns"] >= 0 for event in recorder.events
+                            )
                         else:
                             check_events(
-                                recorder.hits,
+                                recorder.events,
                                 functions,
                                 groups,
                                 children,

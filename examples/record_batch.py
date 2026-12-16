@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from callwatch import watch
-from callwatch.watched import WatchedTimeline
+from callwatch.events import EventRecorder
 
 
 @watch
@@ -21,8 +21,8 @@ def main(output_path):
     batch = [["GET / 200", "GET /items 503"], ["GET /items 500"]]
     expected = summarize(batch)
     with output_path.open("w", encoding="utf-8") as stream:
-        with WatchedTimeline(
-            flow=True, watched=True, metadata=True, stream=stream
+        with EventRecorder(
+            flow=True, duration=True, metadata=True, stream=stream
         ) as recording:
             result = summarize(batch)
         assert result == expected == 2

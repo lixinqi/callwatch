@@ -7,6 +7,8 @@ python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
 
+完整协议校验可在测试环境安装 `python -m pip install "jsonschema>=4.18"`。未安装时跳过该项，运行库不依赖它。
+
 只核对文档和示例时运行以下命令。
 
 ```bash

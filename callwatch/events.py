@@ -9,11 +9,19 @@ import threading
 import weakref
 from collections import Counter
 from contextlib import ExitStack, nullcontext
+from functools import partial
 from itertools import islice
 from time import monotonic_ns
 
 from .matcher import UserCodeMatcher
-from .recorder import Recorder, _legacy_qualname
+from .recorder import (
+    TOOL_DIR,
+    Recorder,
+    _legacy_qualname,
+    claim_tool_id,
+    function_label,
+    monitoring_api,
+)
 
 try:
     from ._event_buffer import EventBuffer
@@ -25,14 +33,36 @@ _active_recorders = weakref.WeakSet()
 _registry_lock = threading.RLock()
 
 
-def watch(fn):
-    """Register the underlying Python code and return the original callable."""
-    target = getattr(fn, "__func__", fn)
+def _outside_event_recorder(code):
+    # Keep the extra recorder's own lifecycle out of the native --all quota.
+    return code.co_filename != __file__
+
+
+def _function_info(function):
+    target = getattr(function, "__func__", function)
     code = getattr(target, "__code__", None)
     if code is None:
         raise TypeError("watch requires a Python function or method")
+    return code, function_label(target.__module__, target.__qualname__)
+
+
+def unwatch(function):
+    """Remove a global marker for future recording windows."""
+    code, _ = _function_info(function)
+    with _registry_lock:
+        return _marked_functions.pop(id(code), None) is not None
+
+
+def clear_watched():
+    """Clear global markers without changing already open windows."""
+    with _registry_lock:
+        _marked_functions.clear()
+
+
+def watch(fn):
+    """Register the underlying Python code and return the original callable."""
+    code, name = _function_info(fn)
     code_id = id(code)
-    name = f"{target.__module__}:{target.__qualname__}"
 
     def discard(code_ref):
         with _registry_lock:
@@ -52,6 +82,8 @@ class _PythonEventBuffer:
     origin = staticmethod(monotonic_ns)
 
     def __init__(self, max_events, max_depth, record_time, accept_code=None):
+        if max_events < 0 or max_depth < -1 or max_depth == 0:
+            raise ValueError("invalid event limit or depth")
         self.accept_code = accept_code
         self.max_events, self.max_depth, self.record_time = (
             max_events,
@@ -64,7 +96,7 @@ class _PythonEventBuffer:
         self.lock = threading.Lock()
 
     def begin(self, code, *unused):
-        if self.accept_code and not self.accept_code(code):
+        if self.failed or (self.accept_code and not self.accept_code(code)):
             return
         if not hasattr(self.local, "stack"):
             self.local.stack = []
@@ -84,7 +116,7 @@ class _PythonEventBuffer:
             event[3] = monotonic_ns()
 
     def end(self, code, *unused):
-        if self.accept_code and not self.accept_code(code):
+        if self.failed or (self.accept_code and not self.accept_code(code)):
             return
         end_ns = monotonic_ns() if self.record_time else 0
         stack = getattr(self.local, "stack", None)
@@ -94,6 +126,7 @@ class _PythonEventBuffer:
                 event = self.events[event_id - 1]
                 if event[0] == id(code):
                     event[4] = end_ns
+                    return event_id if not unused else None
                 else:
                     self.failed = 1
 
@@ -122,7 +155,7 @@ def arguments(frame):
 class Plugin:
     """Optional extension. Return JSON primitives only. Hooks run in the application."""
 
-    def recording(self, timeline):
+    def recording(self, recorder):
         return nullcontext()
 
     def describe(self, value):
@@ -135,7 +168,7 @@ class Plugin:
         pass
 
 
-class WatchedTimeline(Recorder):
+class EventRecorder:
     """Auto-select marked functions or capture all Python calls if none are marked."""
 
     def __init__(
@@ -143,37 +176,47 @@ class WatchedTimeline(Recorder):
         matcher=None,
         *,
         flow=False,
-        watched=None,
+        duration=None,
         native=True,
         metadata=False,
         plugins=(),
+        targets=None,
         full=False,
         **kwargs,
     ):
         kwargs.setdefault("fmt", "json")
-        # Keep the legacy filter, depth and unique-stack budget independent
-        # of transient spans and of the dynamically registered watch set.
-        options = dict(kwargs)
-        options.setdefault("filter", "auto" if native else "python")
-        kwargs.setdefault("max_user_code_stack_length", -1)
-        super().__init__(matcher, full=full, **kwargs)
-        if full and matcher is not None:
-            raise ValueError("choose at most one explicit scope")
-        if matcher is None and not full:
-            stack_matcher = UserCodeMatcher(self._tool_dir)
-        else:
-            stack_matcher = matcher
-        self.stacks = Recorder(stack_matcher, full=full, **options)
+        if sum((full, matcher is not None, targets is not None)) > 1:
+            raise ValueError("choose one of full, matcher or targets")
+        self.matcher = matcher
+        self.max_hits = kwargs.get("max_hits", 0)
+        self.max_user_code_stack_length = kwargs.get("max_user_code_stack_length", -1)
+        if (
+            self.max_hits < 0
+            or self.max_user_code_stack_length < -1
+            or self.max_user_code_stack_length == 0
+        ):
+            raise ValueError("invalid event limit or depth")
+        kwargs.setdefault("filter", "auto" if native else "python")
+        stack_matcher = (
+            matcher if full or matcher is not None else UserCodeMatcher(TOOL_DIR)
+        )
+        self.stacks = Recorder(stack_matcher, full=full, **kwargs)
+        self.events = []
+        self.calls_seen = self.suppressed = 0
+        self._monitoring = self._tool_id = None
+        self._callbacks = {}
         self._stack_recorder_started = False
         plugins = tuple(plugins)
         # An empty Python context retains its original duration-only default.
-        self.watched = not (flow or metadata or plugins) if watched is None else watched
+        self.duration = (
+            not (flow or metadata or plugins) if duration is None else duration
+        )
         self.flow = flow
         self.features = [
             feature
             for feature, enabled in (
                 ("flow", flow),
-                ("watched", self.watched),
+                ("duration", self.duration),
                 ("metadata", metadata),
             )
             if enabled
@@ -185,7 +228,7 @@ class WatchedTimeline(Recorder):
             raise ValueError("duplicate collector")
         if not self.features and not plugins:
             raise ValueError("select at least one collection dimension")
-        self._automatic_scope = matcher is None and not full
+        self._automatic_scope = matcher is None and not full and targets is None
         self.scope = matcher.scope if matcher is not None else "all"
         self._native_requested = native and kwargs.get("filter") != "python"
         self.metadata = metadata
@@ -194,6 +237,11 @@ class WatchedTimeline(Recorder):
         self._contexts = ExitStack()
         self._extra_fields = {}
         self._functions_by_code_id = {}
+        if targets is not None:
+            self.scope = "watched"
+            for function in targets:
+                code, name = _function_info(function)
+                self._functions_by_code_id[id(code)] = (code, name)
         self._event_buffer = None
         self._started = self._running = False
         self._pid = os.getpid()
@@ -201,15 +249,24 @@ class WatchedTimeline(Recorder):
         self.errors = Counter()
         self.backend = "profile"
 
-    @property
-    def events(self):
-        return self.hits
+    def _callback_for(self, method):
+        # The interpreter owns registered callbacks. They must not keep a
+        # forgotten recording window alive. partial adds no Python frame.
+        return partial(method, weakref.proxy(self))
+
+    def __del__(self):
+        if getattr(self, "_running", False):
+            self.stop()
 
     def _accept_code(self, code, frame=None):
+        with _registry_lock:
+            return self._register_code(code, frame)
+
+    def _register_code(self, code, frame=None):
         code_id = id(code)
         if code_id in self._functions_by_code_id:
             return True
-        if self.scope == "watched" or self._is_internal(code.co_filename):
+        if self.scope == "watched" or self.stacks.is_internal(code.co_filename):
             return False
         if self.matcher is not None and not self.matcher.match(code):
             return False
@@ -220,7 +277,7 @@ class WatchedTimeline(Recorder):
                 frame = frame.f_back
         module = frame.f_globals.get("__name__", "") if frame is not None else ""
         name = getattr(code, "co_qualname", None) or _legacy_qualname(frame)
-        self._functions_by_code_id[code_id] = (code, f"{module}:{name}")
+        self._functions_by_code_id[code_id] = (code, function_label(module, name))
         return True
 
     def _mark_function(self, code, name):
@@ -239,50 +296,43 @@ class WatchedTimeline(Recorder):
             self._monitoring.set_local_events(self._tool_id, code, self._event_mask)
 
     def _on_unwind(self, code, offset, exc):
-        if self.scope != "watched" or id(code) in self._functions_by_code_id:
+        with _registry_lock:
+            if not self._running or (
+                self.scope == "watched" and id(code) not in self._functions_by_code_id
+            ):
+                return
             if self._needs_frame_data:
-                self._end_with_frame(sys._getframe(1), None)
+                self._end_with_frame(sys._getframe(1), None, exception=exc)
             else:
                 self._event_buffer.end(code)
 
     def _on_throw(self, code, offset, exc):
-        if self.scope != "watched" or id(code) in self._functions_by_code_id:
+        with _registry_lock:
+            if not self._running or (
+                self.scope == "watched" and id(code) not in self._functions_by_code_id
+            ):
+                return
             if self._needs_frame_data:
                 self._begin_with_frame(sys._getframe(1))
             else:
                 self._event_buffer.begin(code)
 
-    def _hook(self, frame, event, arg):
-        # Compatibility adapter for Python without an available monitoring slot.
-        if not self._running:
-            if threading.get_ident() != self._owner_thread_id:
-                sys.setprofile(self._prev_thread_profile)
+    def _profile_event(self, frame, event, arg):
+        if event not in ("call", "return"):
             return
-        # A single profile hook fans out to the original stack recorder and
-        # the event buffer. Do not install two competing profile callbacks.
-        if event == "call":
-            self.stacks._hook(frame, event, arg)
-        if event in ("call", "return"):
+        with _registry_lock:
+            if not self._running:
+                return
             if self._needs_frame_data:
                 if event == "call":
-                    self._begin_with_frame(frame)
+                    self._record_inputs(frame)
                 else:
-                    self._end_with_frame(frame, arg)
-            elif self._accept_code(frame.f_code, frame):
+                    self._record_result(frame, arg, None)
+            elif self._register_code(frame.f_code, frame):
                 if event == "call":
                     self._event_buffer.begin(frame.f_code)
                 else:
                     self._event_buffer.end(frame.f_code)
-        previous_profile = (
-            self._prev_profile
-            if threading.get_ident() == self._owner_thread_id
-            else self._prev_thread_profile
-        )
-        if previous_profile is not None:
-            try:
-                previous_profile(frame, event, arg)
-            except Exception:  # noqa: BLE001 - isolate previous observer
-                self.errors["previous_profile"] += 1
 
     def _install_callbacks(self):
         monitoring = self._monitoring
@@ -293,14 +343,14 @@ class WatchedTimeline(Recorder):
             else _PythonEventBuffer
         )
         accept_code = (
-            self._accept_code
+            self._callback_for(EventRecorder._accept_code)
             if monitoring and not local and not self._needs_frame_data
             else None
         )
         self._event_buffer = buffer_type(
-            self.max_hits, self.max_user_code_stack_length, self.watched, accept_code
+            self.max_hits, self.max_user_code_stack_length, self.duration, accept_code
         )
-        if self.watched:
+        if self.duration:
             self.origin_ns = self._event_buffer.origin()
         if not monitoring:
             return
@@ -315,16 +365,22 @@ class WatchedTimeline(Recorder):
             | monitoring_events.PY_YIELD
         )
         on_enter = (
-            self._on_begin if self._needs_frame_data else self._event_buffer.begin
+            self._callback_for(EventRecorder._on_begin)
+            if self._needs_frame_data
+            else self._event_buffer.begin
         )
-        on_exit = self._on_end if self._needs_frame_data else self._event_buffer.end
+        on_exit = (
+            self._callback_for(EventRecorder._on_end)
+            if self._needs_frame_data
+            else self._event_buffer.end
+        )
         self._callbacks = {
             monitoring_events.PY_START: on_enter,
             monitoring_events.PY_RESUME: on_enter,
             monitoring_events.PY_RETURN: on_exit,
             monitoring_events.PY_YIELD: on_exit,
-            monitoring_events.PY_UNWIND: self._on_unwind,
-            monitoring_events.PY_THROW: self._on_throw,
+            monitoring_events.PY_UNWIND: self._callback_for(EventRecorder._on_unwind),
+            monitoring_events.PY_THROW: self._callback_for(EventRecorder._on_throw),
         }
         for event, callback in self._callbacks.items():
             monitoring.register_callback(self._tool_id, event, callback)
@@ -346,27 +402,22 @@ class WatchedTimeline(Recorder):
             from .cli import Options, _choose_filter
 
             stacks.filter_name = _choose_filter(Options())
-        if (
-            not monitoring
-            or not stacks._native_use_monitoring()
-            or not any(monitoring.get_tool(i) is None for i in (3, 4))
-        ):
+        if not monitoring or not any(monitoring.get_tool(i) is None for i in (3, 4)):
             stacks.filter_name = "python"
-        stacks.start()
+        stacks.start(full_filter=_outside_event_recorder)
         self._stack_recorder_started = True
 
     def start(self):
         if self._started:
-            raise RuntimeError("create a fresh WatchedTimeline per recording")
+            raise RuntimeError("create a fresh EventRecorder per recording")
         self._started = True
-        self._owner_thread_id = threading.get_ident()
         try:
             for plugin in self.plugins:
                 self._contexts.enter_context(plugin.recording(self))
-            monitoring = getattr(sys, "monitoring", None)
+            monitoring = monitoring_api()
             if monitoring:
                 try:
-                    self._tool_id = self._claim_tool_id(monitoring)
+                    self._tool_id = claim_tool_id(monitoring)
                 except RuntimeError:
                     monitoring = None
             self._monitoring = monitoring
@@ -388,35 +439,46 @@ class WatchedTimeline(Recorder):
                         )
                 elif not monitoring:
                     self.stacks.filter_name = "python"
-                    self._start_python_filter()
+                    self.stacks.start(
+                        profile_listener=self._callback_for(
+                            EventRecorder._profile_event
+                        )
+                    )
+                    self._stack_recorder_started = True
         except BaseException:
-            self._detach()
+            self._close(decode=False)
             raise
 
-    def _detach(self):
-        self._running = False
-        monitoring = self._monitoring
+    def _close(self, *, decode):
         try:
-            if monitoring:
-                monitoring.set_events(self._tool_id, 0)
-                if self.scope == "watched":
-                    for code, _ in self._functions_by_code_id.values():
-                        monitoring.set_local_events(self._tool_id, code, 0)
-                for event in getattr(self, "_callbacks", {}):
-                    monitoring.register_callback(self._tool_id, event, None)
-            elif getattr(self, "_callback", None) is not None:
-                self._stop_python_filter()
-                self.stacks._finalize_python_hits()
-        finally:
-            if self._stack_recorder_started:
-                self._stack_recorder_started = False
-                self.stacks.stop()
-            if monitoring:
-                monitoring.free_tool_id(self._tool_id)
-                self._monitoring = None
-                self._callbacks = {}
             with _registry_lock:
-                _active_recorders.discard(self)
+                self._running = False
+                monitoring = self._monitoring
+                try:
+                    if monitoring:
+                        monitoring.set_events(self._tool_id, 0)
+                        if self.scope == "watched":
+                            for code, _ in self._functions_by_code_id.values():
+                                monitoring.set_local_events(self._tool_id, code, 0)
+                        for event in self._callbacks:
+                            monitoring.register_callback(self._tool_id, event, None)
+                finally:
+                    try:
+                        if self._stack_recorder_started:
+                            self._stack_recorder_started = False
+                            self.stacks.stop()
+                    finally:
+                        if monitoring:
+                            monitoring.free_tool_id(self._tool_id)
+                            self._monitoring = None
+                        self._callbacks.clear()
+                        _active_recorders.discard(self)
+            if decode:
+                self._decode_events()
+        finally:
+            self._event_buffer = None
+            self._functions_by_code_id.clear()
+            self._extra_fields.clear()
             self._contexts.close()
 
     def __enter__(self):
@@ -459,8 +521,13 @@ class WatchedTimeline(Recorder):
         self._end_with_frame(sys._getframe(1), result)
 
     def _begin_with_frame(self, frame):
+        with _registry_lock:
+            if self._running:
+                self._record_inputs(frame)
+
+    def _record_inputs(self, frame):
         code = frame.f_code
-        if not self._accept_code(code, frame):
+        if not self._register_code(code, frame):
             return
         self._event_buffer.begin(code)
         event_id = self._event_buffer.current()
@@ -487,18 +554,26 @@ class WatchedTimeline(Recorder):
         except Exception as exc:  # noqa: BLE001 - metadata must not affect execution
             self.errors[type(exc).__name__] += 1
 
-    def _end_with_frame(self, frame, result):
+    def _end_with_frame(self, frame, result, exception=None):
+        with _registry_lock:
+            if self._running:
+                self._record_result(frame, result, exception)
+
+    def _record_result(self, frame, result, exception):
         code = frame.f_code
         if id(code) not in self._functions_by_code_id:
             return
-        event_id = self._event_buffer.current()
-        self._event_buffer.end(code)
+        event_id = self._event_buffer.end(code)
         if not event_id:
             return
         event = self._extra_fields.get(event_id)
         if event is None:
             return
         try:
+            if exception is not None:
+                if self.metadata:
+                    event["exception_type"] = type(exception).__name__
+                return
             if self.metadata:
                 event["output"] = self.describe(result)
             for plugin in self.plugins:
@@ -507,26 +582,10 @@ class WatchedTimeline(Recorder):
             self.errors[type(exc).__name__] += 1
 
     def stop(self):
-        if not self._running:
-            return
-        # Exclude stack-hook teardown (notably threading.setprofile) from
-        # application events before removing the original stack probe.
-        if self._monitoring:
-            self._monitoring.set_events(self._tool_id, 0)
-            if self.scope == "watched":
-                for code, _ in self._functions_by_code_id.values():
-                    self._monitoring.set_local_events(self._tool_id, code, 0)
-        # Stop the stack probe before any event processing. As in
-        # Recorder.stop, dispatch directly to the installed backend.
-        try:
-            if self._stack_recorder_started:
-                self._stack_recorder_started = False
-                if self.stacks.filter_name == "python":
-                    self.stacks._stop_python_filter()
-                else:
-                    self.stacks._stop_native()
-        finally:
-            self._detach()
+        if self._running:
+            self._close(decode=True)
+
+    def _decode_events(self):
         self.suppressed, failed = self._event_buffer.stats()
         if failed:
             self.errors["buffer"] += 1
@@ -543,7 +602,7 @@ class WatchedTimeline(Recorder):
             }
             if self.flow:
                 event.update(ordinal=event_id, parent_id=parent_id or None)
-            if self.watched:
+            if self.duration:
                 event["start_ns"] = start_ns
                 if end_ns >= 0:
                     duration_ns = end_ns - start_ns
@@ -551,17 +610,15 @@ class WatchedTimeline(Recorder):
                         end_ns=end_ns, duration_ns=duration_ns, self_ns=duration_ns
                     )
                     if parent_id:
-                        parent_event = self.hits[parent_id - 1]
+                        parent_event = self.events[parent_id - 1]
                         if "self_ns" in parent_event:
                             parent_event["self_ns"] -= duration_ns
-            elif end_ns < 0:
+            if end_ns < 0:
                 event["incomplete"] = True
             if self._needs_frame_data:
                 event.update(self._extra_fields.pop(event_id, {}))
-            self.hits.append(event)
-        self.calls_seen = len(self.hits) + self.suppressed
-        self._event_buffer = None
-        self._functions_by_code_id.clear()
+            self.events.append(event)
+        self.calls_seen = len(self.events) + self.suppressed
 
     def as_dict(self):
         if self._running:
@@ -569,22 +626,16 @@ class WatchedTimeline(Recorder):
         summary = {}
         incomplete = 0
         for event in self.events:
-            if event.get("incomplete") or (self.watched and "end_ns" not in event):
+            if event.get("incomplete"):
                 incomplete += 1
                 continue
             entry = summary.setdefault(event["target"], {"calls": 0})
             entry["calls"] += 1
-            if self.watched:
+            if self.duration:
                 for field in ("duration_ns", "self_ns"):
                     entry[field] = entry.get(field, 0) + event[field]
         data = {
-            "format": (
-                "callwatch/timeline-1"
-                if self.watched
-                else "callwatch/flow-1"
-                if self.flow
-                else "callwatch/events-1"
-            ),
+            "format": "callwatch/events-1",
             "stacks": self.stacks.as_dict(),
             "features": list(self.features),
             "backend": self.backend,
@@ -600,7 +651,7 @@ class WatchedTimeline(Recorder):
             "events": self.events,
             "summary": summary,
         }
-        if self.watched:
+        if self.duration:
             data.update(clock="monotonic_ns", origin_ns=self.origin_ns)
         return data
 
@@ -608,15 +659,30 @@ class WatchedTimeline(Recorder):
         # Use the C JSON encoder per bounded chunk, rather than issuing a
         # write per individual token or allocating another full trace.
         data = self.as_dict()
-        if self.fmt != "json":
+        if self.stacks.fmt != "json":
             self.stacks.finish()
-            data.pop("stacks")
+            fields = ", ".join(self.features)
+            print(
+                f"callwatch: {len(self.events)} events ({fields}), backend={self.backend}",
+                file=self.stacks.stream,
+            )
+            for event in self.events:
+                details = " ".join(
+                    f"{name}={value}"
+                    for name, value in event.items()
+                    if name not in ("id", "target", "file", "line", "thread_id")
+                )
+                print(
+                    f"[{event['id']}] {event['target']} {details}",
+                    file=self.stacks.stream,
+                )
+            return
         events = data.pop("events")
         encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
-        self.stream.write(encode(data)[:-1] + ',"events":[')
+        self.stacks.stream.write(encode(data)[:-1] + ',"events":[')
         for offset in range(0, len(events), 1024):
             if offset:
-                self.stream.write(",")
-            self.stream.write(encode(events[offset : offset + 1024])[1:-1])
-        self.stream.write("]}\n")
-        self.stream.flush()
+                self.stacks.stream.write(",")
+            self.stacks.stream.write(encode(events[offset : offset + 1024])[1:-1])
+        self.stacks.stream.write("]}\n")
+        self.stacks.stream.flush()

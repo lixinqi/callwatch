@@ -14,11 +14,11 @@ from workloads.log_processing import make_batch, summarize
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
+from callwatch.events import EventRecorder
 from callwatch.matcher import DirectoryMatcher
 from callwatch.recorder import Recorder
-from callwatch.watched import WatchedTimeline
 
-FEATURE_NAMES = ("flow", "watched", "metadata")
+FEATURE_NAMES = ("flow", "duration", "metadata")
 
 
 def measure():
@@ -52,7 +52,7 @@ def measure():
                         scope, filter="c_native", fmt="json", stream=stream
                     )
                 elif mode:
-                    recorder = WatchedTimeline(
+                    recorder = EventRecorder(
                         scope,
                         stream=stream,
                         **{feature: feature in mode for feature in FEATURE_NAMES},
@@ -70,8 +70,8 @@ def measure():
                     row["samples_ms"].append(elapsed_ms)
                 if not recorder:
                     continue
-                assert not recorder.suppressed and not recorder._disabled
-                row["records"] = len(recorder.hits)
+                assert not recorder.suppressed
+                row["records"] = len(recorder.events if mode else recorder.hits)
                 stacks = recorder.stacks if mode else recorder
                 assert stacks.total_hits == 250 and not stacks.suppressed
                 assert not stacks._disabled and len(stacks.hits) == 2
@@ -86,11 +86,11 @@ def measure():
                 assert (
                     recorder.backend == "global_c" and tuple(recorder.features) == mode
                 )
-                assert not recorder.errors and len(recorder.hits) == 250
-                for event_index, event in enumerate(recorder.hits):
+                assert not recorder.errors and len(recorder.events) == 250
+                for event_index, event in enumerate(recorder.events):
                     target = "count_errors" if event_index % 5 else "summarize"
                     assert event["target"].endswith(target)
-                    assert ("duration_ns" in event) == ("watched" in mode)
+                    assert ("duration_ns" in event) == ("duration" in mode)
                     assert ("parent_id" in event) == ("flow" in mode)
                     assert ("inputs" in event) == ("metadata" in mode)
                     assert "incomplete" not in event
@@ -100,7 +100,7 @@ def measure():
                             if event_index % 5
                             else None
                         )
-                    if "watched" in mode:
+                    if "duration" in mode:
                         assert 0 <= event["self_ns"] <= event["duration_ns"]
     output = {}
     for mode, row in results.items():

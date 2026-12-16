@@ -7,7 +7,7 @@
 | 需要的信息 | 独立开关 | 该项负责的事件字段 |
 |---|---|---|
 | 函数调用流（进入顺序与父子关系） | `--flow` | `ordinal`、`parent_id` |
-| 主机耗时 | `--watched` | `start_ns`、`end_ns`、`duration_ns`、`self_ns` |
+| 主机耗时 | `--duration` | `start_ns`、`end_ns`、`duration_ns`、`self_ns` |
 | 通用参数类型 | `--metadata` | `inputs`、`output`、可用的 `caller_line` 和 `task_id` |
 
 ## 用同一笔订单对照三个维度
@@ -16,9 +16,9 @@
 
 ```bash
 python -m callwatch --flow -o flow.json examples/process_orders.py
-python -m callwatch --watched -o times.json examples/process_orders.py
+python -m callwatch --duration -o times.json examples/process_orders.py
 python -m callwatch --metadata -o types.json examples/process_orders.py
-python -m callwatch --flow --watched --metadata -o combined.json examples/process_orders.py
+python -m callwatch --flow --duration --metadata -o combined.json examples/process_orders.py
 ```
 
 | 进入序号 | 函数 | 已记录的父事件 | 基础栈中直接调用它的函数 |
@@ -41,7 +41,7 @@ python -m callwatch --flow --watched --metadata -o combined.json examples/proces
 
 ```bash
 python -m callwatch --flow --allowed-dirs="$PWD/examples" -o directory.json examples/process_orders.py
-python -m callwatch --all --watched --max-hits 2000 -o limited.json examples/process_orders.py
+python -m callwatch --all --duration --max-hits 2000 -o limited.json examples/process_orders.py
 ```
 
 前者会额外看到 `validate_order`。后者最多保留 2,000 个额外事件，基础栈另有相同额度。检查 `stats.suppressed` 与 `stacks.stats.suppressed` 后再比较。

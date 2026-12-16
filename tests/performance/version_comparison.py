@@ -56,12 +56,12 @@ def measure(args):
                 stream=stream,
                 dedupe=mode != "old-every",
             )
-        from callwatch.watched import WatchedTimeline
+        from callwatch.events import EventRecorder
 
-        return WatchedTimeline(
+        return EventRecorder(
             matcher,
             stream=stream,
-            watched=mode == "directory",
+            duration=mode == "directory",
             metadata=mode == "metadata",
         )
 
@@ -93,7 +93,7 @@ def measure(args):
                     recorder.stop()
                     # Old Python recorder may leave the bound callback installed.
                     sys.setprofile(None)
-                    assert not recorder.suppressed and not recorder._disabled
+                    assert not recorder.suppressed
                     if hasattr(recorder, "errors"):
                         assert (
                             not recorder.errors
@@ -117,7 +117,13 @@ def measure(args):
                         "json_ms": write_ms,
                         "json_bytes": size,
                         "checksum": checksum,
-                        "recorded": len(recorder.hits) if recorder else 0,
+                        "recorded": len(
+                            recorder.events
+                            if hasattr(recorder, "events")
+                            else recorder.hits
+                        )
+                        if recorder
+                        else 0,
                     }
                 del recorder
     return {

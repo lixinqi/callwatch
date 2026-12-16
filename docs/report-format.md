@@ -5,11 +5,9 @@
 | 运行配置 | 顶层 `format` | 读取方式 |
 | --- | --- | --- |
 | 基础栈，指定 `-f json` | `callwatch/1` | 直接读取 `hits` 和 `stats` |
-| 启用计时，包括组合配置 | `callwatch/timeline-1` | 基础栈在 `stacks`，可导出 Trace |
-| 有调用流、无计时 | `callwatch/flow-1` | 基础栈在 `stacks`，可查看顺序和父子关系 |
-| 其他扩展，例如单开参数摘要 | `callwatch/events-1` | 基础栈在 `stacks`，按 `features` 读取扩展字段 |
+| 启用任何扩展 | `callwatch/events-1` | 基础栈在 `stacks`，按 `features` 读取额外字段 |
 
-扩展默认输出 JSON。显式选择 `-f text` 或 `-f oneline` 时先打印基础栈文本，末行追加扩展 JSON，末行不再包含 `stacks`。机器分析建议使用 `-f json -o report.json`。
+扩展默认输出 JSON。显式选择 `-f text` 或 `-f oneline` 时只打印可读的栈和事件。机器分析请用 `-f json -o report.json`。用 [扩展 JSON Schema](../callwatch-events-1.schema.json) 校验时，请将它引用的基础栈 Schema 一起注册到本地校验器，参考[离线校验测试](../tests/test_event_schema.py)。
 
 ## 扩展报告
 
@@ -21,15 +19,17 @@
 | `features` 中的名称 | 字段与计算方式 |
 | --- | --- |
 | `flow` | `ordinal` 为进入序号，`parent_id` 为同线程最近的已记录父事件 ID。没有该父事件时为 `null` |
-| `watched` | 顶层 `clock` 为 `monotonic_ns`，`origin_ns` 为起点。事件总耗时 `duration_ns = end_ns - start_ns`，自身耗时 `self_ns` 再扣除已记录的直接子段耗时。时间单位均为 ns |
+| `duration` | 顶层 `clock` 为 `monotonic_ns`，`origin_ns` 为起点。事件总耗时 `duration_ns = end_ns - start_ns`，自身耗时 `self_ns` 再扣除已记录的直接子段耗时。时间单位均为 ns |
 | `metadata` | `inputs` 按参数名索引，`output` 为返回摘要。可用时增加 `caller_line`（行）和异步 `task_id` |
 | 插件名称 | 由项目约定，详见[插件接口](plugins.md) |
+
+在 `sys.monitoring` 下，异常展开记录 `exception_type` 并省略 `output`。正常返回 `None` 时保留 `NoneType` 摘要。profile 回退无法可靠区分这两种退出方式。
 
 内置摘要保存类型名，列表、元组和字典保存长度（项），字符串和字节串保存长度（字符或字节）。列表、元组与字典值最多展开 2 层，每层取前 8 项，省略字典键、原始数值和对象表示。文件路径、参数名和可选源码仍可能包含敏感信息。
 
 ### 对比前先检查数据完整性
 
-检查事件 `stats.calls`、`events`、`suppressed`、`incomplete`（单位均为执行段）与 `errors`（按来源计次）。另查 `stacks.stats.suppressed`。停止时仍打开的事件缺少结束时间或带有 `incomplete` 标记，汇总会跳过它们。截断的报告不足以证明某个调用没有发生。
+检查事件 `stats.calls`、`events`、`suppressed`、`incomplete`（单位均为执行段）与 `errors`（按来源计次）。另查 `stacks.stats.suppressed`。停止时仍打开的事件统一带有 `incomplete: true` 标记，不提供结束时间，汇总会跳过它们。截断的报告不足以证明某个调用没有发生。
 
 计时报告的相对开始时间为 `start_ns - origin_ns`。导出的 Chrome Trace 将 `ts`、`dur` 转为微秒（µs），跳过未完成事件。累计父子事件的总耗时会重复计算嵌套部分。
 

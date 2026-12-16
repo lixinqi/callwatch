@@ -6,14 +6,16 @@
 flowchart TB
     CLI["命令行 / Python API"] --> Scope["确定采集范围和额度"]
     Scope --> Stack["Recorder · 基础栈"]
-    Scope -->|选择扩展| Events["WatchedTimeline · 执行段"]
+    Scope -->|选择扩展| Events["EventRecorder · 执行段"]
     Stack --> Filter["范围过滤与栈去重"]
     Filter --> Hits["帧链 · 调用位置 · 命中次数"]
     Events --> Hooks["解释器回调 · 线程内嵌套栈"]
     Hooks --> Buffer["EventBuffer · C 或 Python"]
     Buffer --> Flow["--flow · 进入顺序与父事件"]
-    Buffer --> Time["--watched · 主机计时"]
-    Hooks --> Fields["--metadata · 参数摘要 / 插件字段"]
+    Buffer --> Time["--duration · 主机计时"]
+    Hooks --> Plugin["Plugin · 项目自定义字段"]
+    Plugin --> Rows
+    Hooks --> Fields["--metadata · 参数摘要"]
     Hits --> Base["callwatch/1"]
     Flow --> Rows["events · summary · stats"]
     Time --> Rows
@@ -26,7 +28,7 @@ flowchart TB
 
 ## 1. 入口与范围
 
-[命令行](../callwatch/cli.py) 根据开关创建 [Recorder](../callwatch/recorder.py) 或 [WatchedTimeline](../callwatch/watched.py)。后者持有独立的基础栈记录器。自动范围下基础栈沿用用户代码策略，标记仅筛选额外事件。显式目录和全量选项同时约束两者。[范围匹配器](../callwatch/matcher.py) 根据函数定义文件判断归属。
+[命令行](../callwatch/cli.py) 根据开关创建 [Recorder](../callwatch/recorder.py) 或 [EventRecorder](../callwatch/events.py)。后者持有独立的基础栈记录器。自动范围下基础栈沿用用户代码策略，标记仅筛选额外事件。显式目录和全量选项同时约束两者。[范围匹配器](../callwatch/matcher.py) 根据函数定义文件判断归属。
 
 ## 2. 基础栈如何去重
 
@@ -42,9 +44,11 @@ C 过滤器在 C 里按 64 位栈哈希去重，结束时会再按显示序列�
 
 ## 3. 逐次事件如何采集
 
-CPython 3.12 及以上优先使用 `sys.monitoring`。全量和目录使用全局回调，标记函数使用局部回调，异常展开和生成器抛入另行筛选。缺少监听槽位或版本较低时使用 `profile`，在一个回调中同时处理基础栈与事件。
+CPython 3.12 及以上优先使用 `sys.monitoring`。全量和目录使用全局回调，标记函数使用局部回调，异常展开和生成器抛入另行筛选。指定 `CALLWATCH_PROFILE=1`、缺少监听槽位或版本较低时使用 `profile`，在一个回调中同时处理基础栈与事件。
 
-[原生事件缓冲区](../callwatch/_event_buffer.c) 按进入顺序分配事件 ID。每个线程维护当前事件和嵌套深度。进入、恢复时保存父事件 ID，返回、挂起或异常退出时恢复父事件。每个执行段独立计数，只有启用计时才在边界读时钟。支持 GIL 的 POSIX CPython 3.12 及以上可构建该扩展，构建失败或显式关闭原生后端时使用 Python 缓冲区。
+采集窗口用组合方式持有独立的基础栈记录器。停止时先解除回调，再解码事件并关闭插件上下文。即使插件退出抛错，已完成的事件也可以通过 `as_dict()` 读取。
+
+[原生事件缓冲区](../callwatch/_event_buffer.c) 按进入顺序分配事件 ID。原生缓冲区按线程状态 ID 分桶，空闲槽位可复用。额外的冲突节点在调用栈清空后释放。代码对象过滤结果使用四路组相联缓存。每个线程维护当前事件和嵌套深度。进入、恢复时保存父事件 ID，返回、挂起或异常退出时恢复父事件。每个执行段独立计数，只有启用计时才在边界读时钟。支持 GIL 的 POSIX CPython 3.12 及以上可构建该扩展，构建失败或显式关闭原生后端时使用 Python 缓冲区。
 
 启用参数摘要或插件后，附加字段通过当前事件 ID 与执行段关联。基础栈与事件分别维护配额，停止后才将缓冲记录转换为逐条事件，计算自身耗时并汇总。
 

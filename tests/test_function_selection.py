@@ -9,8 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from callwatch import watch
+from callwatch.events import EventBuffer, EventRecorder
 from callwatch.trace import chrome_trace
-from callwatch.watched import EventBuffer, WatchedTimeline
 
 
 @watch
@@ -34,7 +34,7 @@ class FunctionSelectionTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             watch(len)
         for native in (True, False):
-            with WatchedTimeline(native=native, watched=True, flow=True) as recording:
+            with EventRecorder(native=native, duration=True, flow=True) as recording:
                 unmarked()
                 recurse(1)
             data = recording.as_dict()
@@ -57,7 +57,7 @@ class FunctionSelectionTests(unittest.TestCase):
             self.assertEqual(Path(parent["file"]).resolve(), Path(__file__).resolve())
 
     def test_dynamic_methods(self):
-        with WatchedTimeline() as recording:
+        with EventRecorder() as recording:
 
             class Example:
                 @watch
@@ -81,10 +81,10 @@ class FunctionSelectionTests(unittest.TestCase):
         )
 
     def test_flow(self):
-        with WatchedTimeline(flow=True) as recording:
+        with EventRecorder(flow=True) as recording:
             recurse(4)
         report = recording.as_dict()
-        self.assertEqual(report["format"], "callwatch/flow-1")
+        self.assertEqual(report["format"], "callwatch/events-1")
         self.assertEqual(list(report["summary"].values()), [{"calls": 5}])
         self.assertNotIn("start_ns", report["events"][0])
         self.assertEqual(
@@ -109,11 +109,11 @@ class FunctionSelectionTests(unittest.TestCase):
             load_order()
             confirm_order()
 
-        with WatchedTimeline(flow=True) as trace:
+        with EventRecorder(flow=True) as trace:
             checkout()
         report = trace.as_dict()
         self.assertEqual(report["features"], ["flow"])
-        self.assertEqual(report["format"], "callwatch/flow-1")
+        self.assertEqual(report["format"], "callwatch/events-1")
         self.assertEqual(report["stacks"]["format"], "callwatch/1")
         rows = report["events"]
         self.assertEqual(
@@ -129,12 +129,12 @@ class FunctionSelectionTests(unittest.TestCase):
 
     def test_limit_and_overflow(self):
         for native in (True, False):
-            with WatchedTimeline(max_hits=2, native=native) as recording:
+            with EventRecorder(max_hits=2, native=native) as recording:
                 recurse(3)
                 recurse(1)
             self.assertEqual(recording.suppressed, 4)
             self.assertEqual(recording.as_dict()["stats"]["incomplete"], 0)
-            with WatchedTimeline(
+            with EventRecorder(
                 max_user_code_stack_length=1, native=native, flow=True
             ) as recording:
                 recurse(2)
@@ -143,7 +143,7 @@ class FunctionSelectionTests(unittest.TestCase):
             self.assertEqual(
                 [recorder["parent_id"] for recorder in recording.events], [None, None]
             )
-            with WatchedTimeline(native=native, watched=True, flow=True) as recording:
+            with EventRecorder(native=native, duration=True, flow=True) as recording:
                 for _ in range(1025):
                     recurse(1)
             self.assertEqual(len(recording.events), 2050)
@@ -158,7 +158,7 @@ class FunctionSelectionTests(unittest.TestCase):
                 yield 2
 
         for native in (True, False):
-            with WatchedTimeline(native=native, watched=True, flow=True) as recording:
+            with EventRecorder(native=native, duration=True, flow=True) as recording:
                 thread = threading.Thread(target=recurse, args=(1,))
                 thread.start()
                 thread.join()
@@ -184,7 +184,7 @@ class FunctionSelectionTests(unittest.TestCase):
         async def f():
             await asyncio.sleep(0)
 
-        with WatchedTimeline(flow=True) as recording:
+        with EventRecorder(flow=True) as recording:
             asyncio.run(f())
         self.assertEqual(
             [recorder["parent_id"] for recorder in recording.events], [None, None]
@@ -196,7 +196,7 @@ class FunctionSelectionTests(unittest.TestCase):
         def stop(recording):
             recording.stop()
 
-        with WatchedTimeline() as recording:
+        with EventRecorder() as recording:
             stop(recording)
         self.assertEqual(recording.as_dict()["stats"]["incomplete"], 1)
         with self.assertRaises(RuntimeError):
@@ -204,8 +204,8 @@ class FunctionSelectionTests(unittest.TestCase):
 
     def test_profile_fallback(self):
         prev = sys.getprofile()
-        busy = patch.object(WatchedTimeline, "_claim_tool_id", side_effect=RuntimeError)
-        with busy, WatchedTimeline() as recording:
+        busy = patch("callwatch.events.claim_tool_id", side_effect=RuntimeError)
+        with busy, EventRecorder() as recording:
             recurse(1)
         self.assertEqual(recording.backend, "profile")
         self.assertIs(prev, sys.getprofile())
@@ -223,9 +223,9 @@ class FunctionSelectionTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(sys, "monitoring"), "monitoring only")
     def test_release(self):
         monitoring = sys.monitoring
-        with WatchedTimeline() as outer_recording:
+        with EventRecorder() as outer_recording:
             tool_id = outer_recording._tool_id
-            with WatchedTimeline() as inner_recording:
+            with EventRecorder() as inner_recording:
                 recurse(0)
             recurse(1)
         self.assertIsNone(monitoring.get_tool(tool_id))
@@ -265,17 +265,17 @@ class FunctionSelectionTests(unittest.TestCase):
                     text=True,
                 )
 
-            for flag in ("--watched", "--flow"):
+            for flag in ("--duration", "--flow"):
                 process = run(flag, "--strict")
                 self.assertEqual(process.returncode, 0, process.stderr)
                 self.assertEqual(
                     [event["target"] for event in json.loads(process.stdout)["events"]],
                     ["__main__:abc"],
                 )
-            report = json.loads(run("--watched", "--source").stdout)
+            report = json.loads(run("--duration", "--source").stdout)
             self.assertTrue(report["stacks"]["hits"][-1]["frames"][-1]["source"])
             path.write_text("from callwatch import watch\n@watch\ndef unused(): pass\n")
-            self.assertEqual(run("--watched", "--strict").returncode, 3)
+            self.assertEqual(run("--duration", "--strict").returncode, 3)
 
     def test_cli_automatic_scope(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -288,7 +288,7 @@ class FunctionSelectionTests(unittest.TestCase):
                         sys.executable,
                         "-m",
                         "callwatch",
-                        "--watched",
+                        "--duration",
                         "--flow",
                         *flags,
                         str(path),
@@ -342,7 +342,7 @@ class FunctionSelectionTests(unittest.TestCase):
             for _ in range(5):
                 exec("def fresh(): return 7\nfresh()", {"__name__": "dynamic"})  # noqa: S102
 
-        with WatchedTimeline(full=True) as recording:
+        with EventRecorder(full=True) as recording:
             run()
         self.assertFalse(recording.errors)
         self.assertEqual(
@@ -351,7 +351,7 @@ class FunctionSelectionTests(unittest.TestCase):
         self.assertEqual(recording.as_dict()["stats"]["incomplete"], 0)
 
     def test_global_selection_does_not_capture_callwatch(self):
-        with WatchedTimeline(full=True, flow=True) as recording:
+        with EventRecorder(full=True, flow=True) as recording:
             unmarked()
         self.assertEqual([event["parent_id"] for event in recording.events], [None, 1])
         self.assertEqual(recording.as_dict()["scope"], "all")

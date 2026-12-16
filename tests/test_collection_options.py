@@ -10,10 +10,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from callwatch.cli import main
+from callwatch.events import EventRecorder
 from callwatch.trace import chrome_trace
-from callwatch.watched import WatchedTimeline
 
-FEATURE_NAMES = ("flow", "watched", "metadata")
+FEATURE_NAMES = ("flow", "duration", "metadata")
 
 
 def check_stacks(test, before, after):
@@ -32,11 +32,11 @@ class CollectionOptionTests(unittest.TestCase):
             return 42
 
         guard = patch(
-            "callwatch.watched.monotonic_ns", side_effect=AssertionError("clock")
+            "callwatch.events.monotonic_ns", side_effect=AssertionError("clock")
         )
         with (
             guard,
-            WatchedTimeline(full=True, native=False, metadata=True, flow=True) as trace,
+            EventRecorder(full=True, native=False, metadata=True, flow=True) as trace,
         ):
             probe()
         self.assertNotIn("clock", trace.as_dict())
@@ -68,28 +68,22 @@ class CollectionOptionTests(unittest.TestCase):
                         continue
                     check_stacks(self, baseline, data["stacks"])
                     self.assertEqual(data["features"], enabled)
-                    if "watched" in enabled:
-                        expected_format = "callwatch/timeline-1"
-                    elif "flow" in enabled:
-                        expected_format = "callwatch/flow-1"
-                    else:
-                        expected_format = "callwatch/events-1"
-                    self.assertEqual(data["format"], expected_format)
+                    self.assertEqual(data["format"], "callwatch/events-1")
                     self.assertEqual(data["stats"]["errors"], {})
                     self.assertEqual(data["stats"]["incomplete"], 0)
                     self.assertEqual(len(data["events"]), 1)
                     row = data["events"][0]
                     self.assertNotIn("not-in-report", out.read_text())
-                    self.assertEqual("clock" in data, "watched" in enabled)
-                    self.assertEqual("origin_ns" in data, "watched" in enabled)
+                    self.assertEqual("clock" in data, "duration" in enabled)
+                    self.assertEqual("origin_ns" in data, "duration" in enabled)
                     for mode, fields in (
                         ("flow", ["ordinal", "parent_id"]),
-                        ("watched", ["start_ns", "end_ns", "duration_ns", "self_ns"]),
+                        ("duration", ["start_ns", "end_ns", "duration_ns", "self_ns"]),
                         ("metadata", ["inputs", "output", "caller_line"]),
                     ):
                         for key in fields:
                             self.assertEqual(key in row, mode in enabled, key)
-                    if "watched" in enabled:
+                    if "duration" in enabled:
                         self.assertEqual(row["duration_ns"], row["self_ns"])
                         self.assertEqual(len(chrome_trace(data)["traceEvents"]), 1)
                     else:
@@ -183,7 +177,7 @@ class StackCompatibilityTests(unittest.TestCase):
                 check_stacks(
                     self,
                     self.capture(*opts),
-                    self.capture("--watched", *opts)["stacks"],
+                    self.capture("--duration", *opts)["stacks"],
                 )
 
     def test_full_and_native_filters(self):
@@ -220,4 +214,5 @@ class StackCompatibilityTests(unittest.TestCase):
             )
             lines = result.strip().splitlines()
             self.assertIn("__main__:middle", "\n".join(lines[:-1]))
-            self.assertEqual(json.loads(lines[-1])["features"], ["flow"])
+            self.assertIn("flow", result)
+            self.assertNotIn('{"format"', result)

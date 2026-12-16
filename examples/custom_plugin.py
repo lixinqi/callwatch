@@ -3,7 +3,7 @@
 import json
 
 from callwatch import watch
-from callwatch.watched import Plugin, WatchedTimeline
+from callwatch.events import EventRecorder, Plugin
 
 
 class BatchSizePlugin(Plugin):
@@ -21,7 +21,7 @@ def process(rows):
 
 
 if __name__ == "__main__":
-    with WatchedTimeline(plugins=[BatchSizePlugin()]) as recording:
+    with EventRecorder(plugins=[BatchSizePlugin()]) as recording:
         result = process([1, 2, 3])
     report = recording.as_dict()
     assert result == 6

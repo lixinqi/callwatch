@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import importlib.machinery
+import importlib.util
 import io
 import os
 import sys
@@ -35,7 +36,7 @@ what to record:
 
 optional event fields (added to the original stack report):
       --flow           function call flow: entry order and recorded parent ID
-      --watched        start, end, inclusive and self time
+      --duration        start, end, inclusive and self time
       --metadata       argument and result types, caller line and available task ID
   JSON includes the original callwatch/1 report under stacks. Markers only
   narrow the extra events, never the stack report. Unmarked events cover all
@@ -94,13 +95,13 @@ class Options:
     script_args: List[str] = field(default_factory=list)
     show_help: bool = False
     show_version: bool = False
-    watched: bool = False
+    duration: bool = False
     flow: bool = False
     metadata: bool = False
 
     @property
     def event_mode(self):
-        return self.flow or self.watched or self.metadata
+        return self.flow or self.duration or self.metadata
 
 
 def _value(argv: List[str], index: int, option: str) -> str:
@@ -160,7 +161,7 @@ def parse_args(argv: List[str]) -> Options:
             opts.source = True
             index += 1
             continue
-        if token in ("--flow", "--watched", "--metadata"):
+        if token in ("--flow", "--duration", "--metadata"):
             setattr(opts, token[2:], True)
             index += 1
             continue
@@ -312,7 +313,7 @@ def _validate(opts: Options) -> None:
         raise UsageError("missing SCRIPT or -m MODULE")
 
 
-def _run_script(script_arg: str, args: List[str], observer=None) -> None:
+def _run_script(script_arg: str, args: List[str], on_entry=None) -> None:
     script = os.path.abspath(script_arg)
     script_dir = os.path.dirname(script)
 
@@ -344,8 +345,7 @@ def _run_script(script_arg: str, args: List[str], observer=None) -> None:
         with io.open_code(script) as handle:
             source = handle.read()
         code = compile(source, script, "exec", dont_inherit=True)
-        if observer:
-            observer.start()
+        observer = on_entry() if on_entry else None
         try:
             exec(code, module.__dict__)
         finally:
@@ -367,13 +367,43 @@ def _run_script(script_arg: str, args: List[str], observer=None) -> None:
             sys.modules["__main__"] = saved_main
 
 
-def _run_module(name: str, args: List[str]) -> None:
+def _run_module(name: str, args: List[str], on_entry=None) -> None:
     import runpy
 
     saved_argv = sys.argv[:]
     sys.argv = [name] + list(args)
     try:
-        runpy.run_module(name, run_name="__main__", alter_sys=True)
+        if on_entry is None:
+            runpy.run_module(name, run_name="__main__", alter_sys=True)
+            return
+        # Resolve packages and compile before enabling automatic event collection.
+        spec = importlib.util.find_spec(name)
+        if spec is not None and spec.submodule_search_locations is not None:
+            name += ".__main__"
+            spec = importlib.util.find_spec(name)
+        if spec is None or not hasattr(spec.loader, "get_code"):
+            raise ImportError(f"cannot run module {name!r}")
+        code = spec.loader.get_code(name)
+        if code is None:
+            raise ImportError(f"no code for module {name!r}")
+        module = types.ModuleType("__main__")
+        module.__dict__.update(__spec__=spec, __package__=spec.parent,
+                               __file__=spec.origin, __loader__=spec.loader,
+                               __cached__=spec.cached)
+        saved_main = sys.modules.get("__main__")
+        sys.modules["__main__"] = module
+        sys.argv[0] = spec.origin
+        try:
+            observer = on_entry()
+            try:
+                exec(code, module.__dict__)
+            finally:
+                observer.stop()
+        finally:
+            if saved_main is None:
+                sys.modules.pop("__main__", None)
+            else:
+                sys.modules["__main__"] = saved_main
     except SystemExit:
         raise
     except KeyboardInterrupt:
@@ -462,13 +492,13 @@ def _main(argv: List[str]) -> int:
     recorder_type = Recorder
     recorder_options = {"matcher": matcher}
     if opts.event_mode:
-        from .watched import WatchedTimeline
+        from .events import EventRecorder
 
-        recorder_type = WatchedTimeline
+        recorder_type = EventRecorder
         recorder_options = {
             "matcher": matcher if opts.allowed_dirs else None,
             "flow": opts.flow,
-            "watched": opts.watched,
+            "duration": opts.duration,
             "metadata": opts.metadata,
         }
     if opts.max_user_code_stack_length is not None:
@@ -501,52 +531,55 @@ def _main(argv: List[str]) -> int:
             **recorder_options,
         )
 
-        if not opts.quiet and opts.fmt != "json":
-            target = f"-m {opts.module}" if opts.module else opts.script
-            if opts.all_functions:
-                what = "all calls"
-            elif opts.allowed_dirs:
-                what = "calls under " + ", ".join(matcher.dirs)
-            else:
-                what = "user code"
-            print(
-                "callwatch: filter=%s, watching %s in %s" % (filter_name, what, target),
-                file=stream,
-                flush=True,
-            )
+        stacks = recorder.stacks if opts.event_mode else recorder
+        started = False
 
-        # --all includes the original launcher's stdlib calls. Automatic
-        # events start at exec so setup cannot exhaust their event budget.
-        start_at_script_entry = (
-            opts.event_mode and not opts.module and not opts.all_functions
-        )
-        if not start_at_script_entry:
+        def start_recording():
+            nonlocal started
             recorder.start()
+            started = True
+            if not opts.quiet and opts.fmt != "json":
+                target = f"-m {opts.module}" if opts.module else opts.script
+                if opts.all_functions:
+                    what = "all calls"
+                elif opts.allowed_dirs:
+                    what = "calls under " + ", ".join(matcher.dirs)
+                else:
+                    what = "user code"
+                print(
+                    "callwatch: filter=%s, watching %s in %s" % (stacks.filter_name, what, target),
+                    file=stream,
+                    flush=True,
+                )
+
+            return recorder
+
+        # Explicit --all retains the launcher's calls in the original stack report.
+        on_entry = start_recording if opts.event_mode and not opts.all_functions else None
+        if on_entry is None:
+            start_recording()
         try:
             if opts.module:
-                _run_module(opts.module, opts.script_args)
+                _run_module(opts.module, opts.script_args, on_entry)
             else:
-                _run_script(
-                    opts.script or "",
-                    opts.script_args,
-                    recorder if start_at_script_entry else None,
-                )
+                _run_script(opts.script or "", opts.script_args, on_entry)
         finally:
-            if not start_at_script_entry:
-                recorder.stop()
-            try:
-                recorder.finish()
-            except BrokenPipeError:
-                recorder.stdout_broken = True
+            if started:
+                if on_entry is None:
+                    recorder.stop()
+                try:
+                    recorder.finish()
+                except BrokenPipeError:
+                    stacks.stdout_broken = True
     finally:
         if output_handle is not None:
             output_handle.close()
 
-    if recorder.stdout_broken:
+    if stacks.stdout_broken:
         _silence_stdout()
         return 1
 
-    if opts.strict and not recorder.hits:
+    if opts.strict and not (recorder.events if opts.event_mode else recorder.hits):
         print("callwatch: no call matched", file=sys.stderr)
         return 3
     return 0

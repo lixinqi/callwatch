@@ -22,7 +22,10 @@ typedef struct ThreadCallStack {
 
 /* Cache by identity. The Python selector owns strong references to every
  * accepted code until decoding. Cache entries also retain rejected codes. */
-#define FILTER_CACHE_SIZE 1024
+#define THREAD_BUCKETS 64
+#define FILTER_SETS 1024
+#define FILTER_WAYS 4
+#define FILTER_CACHE_SIZE (FILTER_SETS * FILTER_WAYS)
 typedef struct {
     PyObject *code;
     int accepted;
@@ -33,7 +36,8 @@ typedef struct {
     PyObject *accept_code;
     FilterCacheEntry *filter_cache;
     CallEvent *events;
-    ThreadCallStack *thread_stacks;
+    ThreadCallStack thread_stacks[THREAD_BUCKETS];
+    unsigned char next_slot[FILTER_SETS];
     Py_ssize_t event_count, capacity, max_events, max_depth, suppressed, read_index;
     int record_time, failed;
 } EventBuffer;
@@ -52,27 +56,45 @@ static PyObject *origin(EventBuffer *buffer, PyObject *unused) {
     return PyLong_FromLongLong(now_ns());
 }
 
-static ThreadCallStack *get_thread_stack(EventBuffer *buffer) {
-    uint64_t thread_state_id = PyThreadState_GetID(PyThreadState_Get());
-    ThreadCallStack *stack = buffer->thread_stacks;
-    while (stack && stack->thread_state_id != thread_state_id) stack = stack->next;
-    if (!stack) {
+/* Reuse an idle inline slot. Only overlapping calls in the same bucket
+ * allocate overflow nodes. Returning from their last call releases them. */
+static ThreadCallStack *get_thread_stack(EventBuffer *buffer, int create) {
+    uint64_t state_id = PyThreadState_GetID(PyThreadState_Get());
+    ThreadCallStack *head = &buffer->thread_stacks[state_id % THREAD_BUCKETS];
+    for (ThreadCallStack *stack = head; stack; stack = stack->next) {
+        if (stack->thread_state_id == state_id && stack->thread_id) return stack;
+    }
+    if (!create) return NULL;
+    ThreadCallStack *stack = head;
+    if (head->depth || head->skipped_depth) {
         stack = PyMem_Calloc(1, sizeof(*stack));
         if (!stack) { buffer->failed = 1; return NULL; }
-        stack->thread_state_id = thread_state_id;
-        stack->thread_id = PyThread_get_thread_native_id();
-        stack->next = buffer->thread_stacks;
-        buffer->thread_stacks = stack;
+        stack->next = head->next;
+        head->next = stack;
     }
+    stack->thread_state_id = state_id;
+    stack->thread_id = PyThread_get_thread_native_id();
     return stack;
 }
 
-/* A cache miss consults Python once per code object, not per event.
+static void release_idle_stack(EventBuffer *buffer, ThreadCallStack *stack) {
+    if (stack->depth || stack->skipped_depth) return;
+    ThreadCallStack *head = &buffer->thread_stacks[stack->thread_state_id % THREAD_BUCKETS];
+    if (head == stack) return;
+    while (head->next != stack) head = head->next;
+    head->next = stack->next;
+    PyMem_Free(stack);
+}
+
+/* Four ways per set avoid repeatedly evicting colliding code objects.
  * The local path bypasses filtering entirely. */
 static int accepts_code(EventBuffer *buffer, PyObject *code) {
     if (!buffer->accept_code) return 1;
-    FilterCacheEntry *slot = &buffer->filter_cache[((uintptr_t)code >> 5) % FILTER_CACHE_SIZE];
-    if (slot->code == code) return slot->accepted;
+    size_t set = ((uintptr_t)code >> 5) % FILTER_SETS;
+    FilterCacheEntry *entries = &buffer->filter_cache[set * FILTER_WAYS];
+    for (int way = 0; way < FILTER_WAYS; way++) {
+        if (entries[way].code == code) return entries[way].accepted;
+    }
     PyObject *result = PyObject_CallOneArg(buffer->accept_code, code);
     if (!result) {
         PyErr_Clear();
@@ -81,8 +103,9 @@ static int accepts_code(EventBuffer *buffer, PyObject *code) {
     }
     int accepted = result == Py_True;
     Py_DECREF(result);
-    Py_XSETREF(slot->code, Py_NewRef(code));
+    FilterCacheEntry *slot = &entries[buffer->next_slot[set]++ % FILTER_WAYS];
     slot->accepted = accepted;
+    Py_XSETREF(slot->code, Py_NewRef(code));
     return accepted;
 }
 
@@ -90,7 +113,7 @@ static int accepts_code(EventBuffer *buffer, PyObject *code) {
  * failure stop collecting and report the failure outside the traced code. */
 static PyObject *begin_event(EventBuffer *buffer, PyObject *const *args, Py_ssize_t arg_count) {
     if (buffer->failed || !arg_count || !accepts_code(buffer, args[0])) Py_RETURN_NONE;
-    ThreadCallStack *stack = get_thread_stack(buffer);
+    ThreadCallStack *stack = get_thread_stack(buffer, 1);
     if (!stack) Py_RETURN_NONE;
     if ((buffer->max_events && buffer->event_count >= buffer->max_events) ||
         stack->depth == buffer->max_depth) {
@@ -126,22 +149,30 @@ static PyObject *begin_event(EventBuffer *buffer, PyObject *const *args, Py_ssiz
 
 static PyObject *end_event(EventBuffer *buffer, PyObject *const *args, Py_ssize_t arg_count) {
     if (buffer->failed || !arg_count || !accepts_code(buffer, args[0])) Py_RETURN_NONE;
-    ThreadCallStack *stack = get_thread_stack(buffer);
+    ThreadCallStack *stack = get_thread_stack(buffer, 0);
     if (!stack) Py_RETURN_NONE;
-    if (stack->skipped_depth) { stack->skipped_depth--; Py_RETURN_NONE; }
+    if (stack->skipped_depth) {
+        stack->skipped_depth--;
+        release_idle_stack(buffer, stack);
+        Py_RETURN_NONE;
+    }
     if (!stack->current_event_id) Py_RETURN_NONE;  /* activation predates the window */
     CallEvent *event = &buffer->events[stack->current_event_id - 1];
     if (event->code_id != (uintptr_t)args[0]) { buffer->failed = 1; Py_RETURN_NONE; }
     event->end_ns = buffer->record_time ? now_ns() : 0;
     if (event->end_ns < 0) buffer->failed = 1;
+    Py_ssize_t completed_id = stack->current_event_id;
     stack->current_event_id = event->parent_id;
     stack->depth--;
+    release_idle_stack(buffer, stack);
+    /* Only frame-aware callers need the matched event ID. */
+    if (arg_count == 1 && !buffer->failed) return PyLong_FromSsize_t(completed_id);
     Py_RETURN_NONE;
 }
 
 /* Metadata and plugin hooks associate extra fields with this event ID. */
 static PyObject *current(EventBuffer *buffer, PyObject *unused) {
-    ThreadCallStack *stack = get_thread_stack(buffer);
+    ThreadCallStack *stack = get_thread_stack(buffer, 0);
     return PyLong_FromSsize_t(stack && !stack->skipped_depth && !buffer->failed ? stack->current_event_id : 0);
 }
 
@@ -157,18 +188,35 @@ static PyObject *next_event(PyObject *obj) {
                          event->parent_id, (long long)event->start_ns, (long long)event->end_ns);
 }
 
+static int traverse_buffer(EventBuffer *buffer, visitproc visit, void *arg) {
+    Py_VISIT(buffer->accept_code);
+    if (buffer->filter_cache) {
+        for (int i = 0; i < FILTER_CACHE_SIZE; i++) Py_VISIT(buffer->filter_cache[i].code);
+    }
+    return 0;
+}
+
+static int clear_buffer(EventBuffer *buffer) {
+    Py_CLEAR(buffer->accept_code);
+    if (buffer->filter_cache) {
+        for (int i = 0; i < FILTER_CACHE_SIZE; i++) Py_CLEAR(buffer->filter_cache[i].code);
+    }
+    return 0;
+}
+
 static void destroy_buffer(PyObject *obj) {
     EventBuffer *buffer = (EventBuffer *)obj;
-    while (buffer->thread_stacks) {
-        ThreadCallStack *stack = buffer->thread_stacks;
-        buffer->thread_stacks = stack->next;
-        PyMem_Free(stack);
+    PyObject_GC_UnTrack(obj);
+    clear_buffer(buffer);
+    for (int i = 0; i < THREAD_BUCKETS; i++) {
+        ThreadCallStack *stack = buffer->thread_stacks[i].next;
+        while (stack) {
+            ThreadCallStack *next = stack->next;
+            PyMem_Free(stack);
+            stack = next;
+        }
     }
-    Py_XDECREF(buffer->accept_code);
-    if (buffer->filter_cache) {
-        for (int i = 0; i < FILTER_CACHE_SIZE; i++) Py_XDECREF(buffer->filter_cache[i].code);
-        PyMem_Free(buffer->filter_cache);
-    }
+    PyMem_Free(buffer->filter_cache);
     PyMem_Free(buffer->events);
     Py_TYPE(obj)->tp_free(obj);
 }
@@ -207,7 +255,9 @@ static PyTypeObject EventBufferType = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name = "callwatch._event_buffer.EventBuffer",
     .tp_basicsize = sizeof(EventBuffer),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
+    .tp_traverse = (traverseproc)traverse_buffer,
+    .tp_clear = (inquiry)clear_buffer,
     .tp_new = create_buffer,
     .tp_dealloc = destroy_buffer,
     .tp_methods = buffer_methods,

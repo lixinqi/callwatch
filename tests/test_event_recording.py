@@ -7,9 +7,9 @@ import time
 import unittest
 from pathlib import Path
 
+from callwatch.events import EventRecorder, Plugin
 from callwatch.matcher import DirectoryMatcher
 from callwatch.recorder import Recorder
-from callwatch.watched import Plugin, WatchedTimeline
 
 ROOT = Path(__file__).resolve().parent.parent
 MATCH = DirectoryMatcher([str(ROOT / "tests")])
@@ -37,7 +37,7 @@ def yield_values():
 
 class EventRecordingTests(unittest.TestCase):
     def test_nested_duration(self):
-        with WatchedTimeline(MATCH, flow=True, watched=True) as recording:
+        with EventRecorder(MATCH, flow=True, duration=True) as recording:
             recurse(3)
             leaf(2)
         data = recording.as_dict()
@@ -65,7 +65,7 @@ class EventRecordingTests(unittest.TestCase):
 
         try:
             sys.setprofile(observer)
-            with WatchedTimeline(MATCH, flow=True, watched=True) as recording:
+            with EventRecorder(MATCH, flow=True, duration=True) as recording:
                 th = threading.Thread(target=recurse, args=(1,))
                 th.start()
                 leaf(1)
@@ -87,7 +87,7 @@ class EventRecordingTests(unittest.TestCase):
             sys.setprofile(prev)
 
     def test_generators_and_exceptions(self):
-        with WatchedTimeline(MATCH, flow=True, watched=True) as recording:
+        with EventRecorder(MATCH, flow=True, duration=True) as recording:
             with self.assertRaises(ValueError):
                 fails()
             self.assertEqual(list(yield_values()), [1, 2])
@@ -106,8 +106,8 @@ class EventRecordingTests(unittest.TestCase):
             leaf(1)
 
         async def run():
-            with WatchedTimeline(
-                MATCH, metadata=True, flow=True, watched=True
+            with EventRecorder(
+                MATCH, metadata=True, flow=True, duration=True
             ) as recording:
                 await asyncio.gather(job(), job())
             return recording
@@ -124,12 +124,12 @@ class EventRecordingTests(unittest.TestCase):
         self.assertTrue(all(event["parent_id"] is None for event in jobs))
 
     def test_limit_and_depth(self):
-        with WatchedTimeline(MATCH, max_hits=2) as recording:
+        with EventRecorder(MATCH, max_hits=2) as recording:
             recurse(4)
         self.assertEqual(len(recording.events), 2)
         self.assertEqual(recording.suppressed, 3)
         self.assertEqual(recording.as_dict()["stats"]["incomplete"], 0)
-        with WatchedTimeline(MATCH, max_user_code_stack_length=1) as recording:
+        with EventRecorder(MATCH, max_user_code_stack_length=1) as recording:
             recurse(2)
             leaf(1)
         self.assertEqual(len(recording.events), 2)
@@ -145,7 +145,7 @@ class EventRecordingTests(unittest.TestCase):
 
         recursive_list = []
         recursive_list.append(recursive_list)
-        with WatchedTimeline(MATCH, metadata=True, plugins=[Extension()]) as recording:
+        with EventRecorder(MATCH, metadata=True, plugins=[Extension()]) as recording:
             self.assertEqual(leaf(2, recursive_list, label="secret-text", unused=1), 3)
         report = recording.as_dict()
         self.assertNotIn("secret-text", json.dumps(report))
@@ -158,13 +158,13 @@ class EventRecordingTests(unittest.TestCase):
         def stop_inside(recording):
             recording.stop()
 
-        with WatchedTimeline(MATCH, flow=True, watched=True) as recording:
+        with EventRecorder(MATCH, flow=True, duration=True) as recording:
             stop_inside(recording)
         self.assertEqual(recording.as_dict()["stats"]["incomplete"], 1)
         self.assertNotIn("duration_ns", recording.events[0])
 
     def test_cli(self):
-        command = [sys.executable, "-m", "callwatch", "--watched"]
+        command = [sys.executable, "-m", "callwatch", "--duration"]
         process = subprocess.run(
             command + ["demo/app.py"],
             cwd=ROOT,
@@ -173,7 +173,7 @@ class EventRecordingTests(unittest.TestCase):
             check=True,
         )
         report = json.loads(process.stdout)
-        self.assertEqual(report["format"], "callwatch/timeline-1")
+        self.assertEqual(report["format"], "callwatch/events-1")
         self.assertTrue(report["events"])
         self.assertNotIn("inputs", report["events"][0])
         process = subprocess.run(
@@ -188,7 +188,7 @@ class EventRecordingTests(unittest.TestCase):
     def test_export(self):
         from callwatch.trace import chrome_trace
 
-        with WatchedTimeline(MATCH, flow=True, watched=True) as recording:
+        with EventRecorder(MATCH, flow=True, duration=True) as recording:
             leaf(1)
         data = chrome_trace(recording.as_dict())
         row = data["traceEvents"][0]
@@ -200,7 +200,7 @@ class EventRecordingTests(unittest.TestCase):
         from io import StringIO
 
         stream = StringIO()
-        with WatchedTimeline(MATCH, stream=stream) as recording:
+        with EventRecorder(MATCH, stream=stream) as recording:
             for _ in range(1027):
                 leaf(1)
         recording.finish()

@@ -114,7 +114,7 @@ class DocumentationTests(unittest.TestCase):
 
         self.assertEqual(read("stacks.json")["format"], "callwatch/1")
         flow = read("flow.json")
-        self.assertEqual(flow["format"], "callwatch/flow-1")
+        self.assertEqual(flow["format"], "callwatch/events-1")
         self.assertEqual(flow["features"], ["flow"])
         self.assertEqual(
             [event["target"] for event in flow["events"]],
@@ -132,11 +132,11 @@ class DocumentationTests(unittest.TestCase):
         self.assertEqual(
             read("types.json")["events"][1]["inputs"]["prices"]["length"], 3
         )
-        self.assertEqual(read("times.json")["features"], ["watched"])
+        self.assertEqual(read("times.json")["features"], ["duration"])
         self.assertEqual(len(read("events.trace.json")["traceEvents"]), 3)
         for name in ("batch.json", "combined.json"):
             report = read(name)
-            self.assertEqual(report["features"], ["flow", "watched", "metadata"])
+            self.assertEqual(report["features"], ["flow", "duration", "metadata"])
             self.assertEqual(report["stacks"]["format"], "callwatch/1")
             self.assertEqual(report["stats"]["events"], 3)
             self.assertEqual(report["stats"]["errors"], {})

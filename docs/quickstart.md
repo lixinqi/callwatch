@@ -21,11 +21,11 @@ python -m callwatch -f json -o stacks.json examples/process_orders.py
 ## 2. 同时观察顺序与时间
 
 ```bash
-python -m callwatch --flow --watched --strict -o events.json examples/process_orders.py
+python -m callwatch --flow --duration --strict -o events.json examples/process_orders.py
 python -m callwatch.trace events.json events.trace.json
 ```
 
-在 `events.json` 中检查 `features` 是否包含 `flow`、`watched`，`stats.events` 应为 3 个执行段，`stats.errors` 为空。用 Perfetto 打开 `events.trace.json` 查看时间轴。生成 Trace 需要开启 `--watched`。
+在 `events.json` 中检查 `features` 是否包含 `flow`、`duration`，`stats.events` 应为 3 个执行段，`stats.errors` 为空。用 Perfetto 打开 `events.trace.json` 查看时间轴。生成 Trace 需要开启 `--duration`。
 
 ## 3. 换成自己的入口
 

@@ -14,10 +14,12 @@ python -m callwatch --filter=python -f json -o paths.json --allowed-dirs="$PWD/d
 | 选项 | 在基础栈上增加的内容 |
 | --- | --- |
 | `--flow` | 进入或恢复顺序、同线程已记录的父事件 ID |
-| `--watched` | 主机开始与结束时间、总耗时、自身耗时（ns） |
+| `--duration` | 主机开始与结束时间、总耗时、自身耗时（ns） |
 | `--metadata` | 参数与返回类型、容器长度（项）、可用的调用行号和任务 ID |
 
 三项可独立使用。默认范围与标记规则见[使用指南](user-guide.md)。只有启用计时才支持 `python -m callwatch.trace`。
+
+自动范围下，脚本编译和 `-m` 入口解析在事件采集之前完成。入口模块本身会产生执行段。显式 `--all` 保留原版启动路径。设置环境变量 `CALLWATCH_PROFILE=1` 可强制扩展模式使用 profile 回退。
 
 ## 通用选项
 
