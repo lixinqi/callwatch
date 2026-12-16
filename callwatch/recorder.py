@@ -77,6 +77,43 @@ class Hit:
         }
 
 
+def _legacy_qualname(frame):
+    """Best-effort method identity on Python 3.9/3.10 without co_qualname."""
+    code = frame.f_code
+    if code.co_argcount and code.co_varnames[0] in ("self", "cls"):
+        obj = frame.f_locals.get(code.co_varnames[0])
+        cls = obj if isinstance(obj, type) else type(obj)
+        for base in cls.__mro__:
+            method = vars(base).get(code.co_name)
+            if isinstance(method, classmethod):
+                method = method.__func__
+            if isinstance(method, type(_legacy_qualname)) and method.__code__ is code:
+                return method.__qualname__
+    return code.co_name
+
+
+TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def monitoring_api():
+    if not os.environ.get("CALLWATCH_PROFILE"):
+        return getattr(sys, "monitoring", None)
+
+
+def claim_tool_id(monitoring):
+    for tool_id in (3, 4):
+        try:
+            monitoring.use_tool_id(tool_id, "callwatch")
+        except ValueError:
+            continue
+        return tool_id
+    raise RuntimeError("sys.monitoring tool ids 3 and 4 are both in use")
+
+
+def function_label(module, qualname):
+    return f"{module}:{qualname}" if module else qualname
+
+
 class Recorder:
     """Install a profile hook and collect stacks that hit the selectors."""
 
@@ -107,7 +144,7 @@ class Recorder:
         self.filter_name = filter
         self.full = full
         self._native = None
-        self._mon = None
+        self._monitoring = None
         self._tool_id = None
         self.cwd = cwd or os.getcwd()
         self.stream = stream if stream is not None else sys.stdout
@@ -128,13 +165,16 @@ class Recorder:
         self._prev_thread_profile = None
         self._disabled = False
         self.stdout_broken = False
-        self._tool_dir = os.path.dirname(os.path.abspath(__file__))
+        self._tool_dir = TOOL_DIR
+        self._profile_listener = None
+        self._callback = None
 
     # -- lifecycle ---------------------------------------------------------
 
-    def start(self) -> None:
+    def start(self, *, profile_listener=None, full_filter=None) -> None:
+        self._profile_listener = profile_listener
         if self.filter_name != "python":
-            self._start_native()
+            self._start_native(full_filter)
             return
         self._start_python_filter()
 
@@ -150,39 +190,31 @@ class Recorder:
         get_profile = getattr(threading, "getprofile", None)
         self._prev_thread_profile = get_profile() if get_profile is not None else None
         # Install the thread hook first so this very call is not recorded.
-        threading.setprofile(self._hook)
+        self._callback = self._hook
+        threading.setprofile(self._callback)
         self._prev_profile = sys.getprofile()
-        sys.setprofile(self._hook)
+        sys.setprofile(self._callback)
 
     def _stop_python_filter(self) -> None:
-        if sys.getprofile() is self._hook:
+        if sys.getprofile() is self._callback:
             sys.setprofile(self._prev_profile)
         threading.setprofile(self._prev_thread_profile)
+        self._callback = None
+        self._profile_listener = None
+        self._finalize_python_hits()
+
+    def _finalize_python_hits(self) -> None:
         if self.dedupe:
             for hit in self.hits:
                 hit.count = self._key_counts.get(hit.key, hit.count)
 
     # -- native filters ----------------------------------------------------
 
-    def _native_use_monitoring(self) -> bool:
-        if os.environ.get("CALLWATCH_PROFILE"):
-            return False
-        return hasattr(sys, "monitoring")
-
-    def _claim_tool_id(self, mon) -> int:
-        for tool_id in (3, 4):
-            try:
-                mon.use_tool_id(tool_id, "callwatch")
-            except ValueError:
-                continue
-            return tool_id
-        raise RuntimeError("sys.monitoring tool ids 3 and 4 are both in use")
-
-    def _start_native(self) -> None:
+    def _start_native(self, full_filter) -> None:
         from . import _callwatch as native
 
         self._native = native
-        should_record = None if self.full else self._should_record
+        should_record = full_filter if self.full else self._should_record
         native.start(
             self._on_new_stack,
             self.dedupe,
@@ -191,23 +223,23 @@ class Recorder:
             0 if self.max_user_code_stack_length == -1 else self.max_user_code_stack_length,
         )
 
-        if self._native_use_monitoring():
-            mon = sys.monitoring
-            tool_id = self._claim_tool_id(mon)
-            self._mon = mon
+        monitoring = monitoring_api()
+        if monitoring:
+            tool_id = claim_tool_id(monitoring)
+            self._monitoring = monitoring
             self._tool_id = tool_id
             native.seed("c_native" if self.filter_name == "c_native" else "c_portable")
-            events = mon.events
+            events = monitoring.events
             if self.filter_name == "c_native":
                 probe, resume_probe = native.probe_fast, native.probe_fast_resume
             else:
                 probe, resume_probe = native.probe_portable, native.probe_portable_resume
             mask = events.PY_START
-            mon.register_callback(tool_id, events.PY_START, probe)
+            monitoring.register_callback(tool_id, events.PY_START, probe)
             if hasattr(events, "PY_RESUME"):
-                mon.register_callback(tool_id, events.PY_RESUME, resume_probe)
+                monitoring.register_callback(tool_id, events.PY_RESUME, resume_probe)
                 mask |= events.PY_RESUME
-            mon.set_events(tool_id, mask)
+            monitoring.set_events(tool_id, mask)
             return
 
         # Python < 3.12: PyEval_SetProfile, plus a Python shim that installs the
@@ -222,16 +254,16 @@ class Recorder:
         return None
 
     def _stop_native(self) -> None:
-        if self._mon is not None:
-            mon = self._mon
+        if self._monitoring is not None:
+            monitoring = self._monitoring
             tool_id = self._tool_id
-            mon.set_events(tool_id, 0)
+            monitoring.set_events(tool_id, 0)
             for event_name in ("PY_START", "PY_RESUME"):
-                event = getattr(mon.events, event_name, 0)
+                event = getattr(monitoring.events, event_name, 0)
                 if event:
-                    mon.register_callback(tool_id, event, None)
-            mon.free_tool_id(tool_id)
-            self._mon = None
+                    monitoring.register_callback(tool_id, event, None)
+            monitoring.free_tool_id(tool_id)
+            self._monitoring = None
             self._tool_id = None
         else:
             if self._native is not None:
@@ -279,7 +311,7 @@ class Recorder:
             return
         frames = [self._describe(item) for item in raw]
         target = frames[-1]
-        label = f"{target.module}:{target.qualname}" if target.module else target.qualname
+        label = function_label(target.module, target.qualname)
         with self._lock:
             hit = Hit(
                 index=len(self.hits) + 1,
@@ -294,6 +326,10 @@ class Recorder:
     # -- profile hook ------------------------------------------------------
 
     def _hook(self, frame, event, arg):
+        if self._callback is None:
+            # A worker created during the window may still have this hook.
+            sys.setprofile(self._prev_thread_profile)
+            return
         if event == "call" and not self._disabled:
             self.calls_seen += 1
             try:
@@ -308,8 +344,10 @@ class Recorder:
                 sys.stderr.write(
                     "callwatch: internal error, tracing disabled: %r\n" % (exc,)
                 )
+        if self._profile_listener is not None:
+            self._profile_listener(frame, event, arg)
         previous = self._prev_profile
-        if previous is not None and previous is not self._hook:
+        if previous is not None and previous is not self._callback:
             try:
                 previous(frame, event, arg)
             except Exception:
@@ -373,13 +411,13 @@ class Recorder:
 
         kept = []
         for item in raw:
-            if self._is_internal(item.f_code.co_filename):
+            if self.is_internal(item.f_code.co_filename):
                 continue
             kept.append(item)
 
         return kept
 
-    def _is_internal(self, filename: str) -> bool:
+    def is_internal(self, filename: str) -> bool:
         cached = self._internal_cache.get(filename)
         if cached is not None:
             return cached
@@ -399,7 +437,7 @@ class Recorder:
         filename = code.co_filename
         module = frame.f_globals.get("__name__") or ""
         line = frame.f_lineno
-        qualname = getattr(code, "co_qualname", None) or code.co_name
+        qualname = getattr(code, "co_qualname", None) or _legacy_qualname(frame)
         key = (filename, line, module, qualname)
         cached = self._frame_cache.get(key)
         if cached is not None:

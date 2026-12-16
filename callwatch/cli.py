@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import importlib.machinery
+import importlib.util
 import io
 import os
 import sys
@@ -33,15 +34,23 @@ what to record:
       --all            record every call, including the standard library and
                        third-party packages (default: user code only)
 
+optional event fields (added to the original stack report):
+      --flow           function call flow: entry order and recorded parent ID
+      --duration        start, end, inclusive and self time
+      --metadata       argument and result types, caller line and available task ID
+  JSON includes the original callwatch/1 report under stacks. Markers only
+  narrow the extra events, never the stack report. Unmarked events cover all
+  Python calls. Explicit --all or --allowed-dirs overrides automatic selection.
+
 what to show:
-  -f, --format FORMAT  text (default), oneline, json
+  -f, --format FORMAT  text, oneline or json (default with extra fields)
   -o, --output FILE    write callwatch output to FILE (default: stdout)
   -s, --source         print the source line under every frame
       --no-dedupe      print every hit instead of one line per unique stack
-      --max-hits N     stop recording new stacks after N (0 = unlimited)
+      --max-hits N     limit stacks and events independently (0 = unlimited)
       --max-user-code-stack-length N
                        skip stacks with more than N user-code frames
-                       (-1 = unlimited; default: 32)
+                       (-1 = unlimited; default: 32 for stacks, unlimited for events)
       --keep-bootstrap keep runpy/importlib frames in the stack
       --filter NAME    auto, python, c_portable or c_native (default: auto)
 
@@ -70,11 +79,12 @@ class UsageError(Exception):
 class Options:
     allowed_dirs: List[str] = field(default_factory=list)
     fmt: str = "text"
+    explicit_format: bool = False
     output: Optional[str] = None
     source: bool = False
     dedupe: bool = True
     max_hits: int = 0
-    max_user_code_stack_length: int = 32
+    max_user_code_stack_length: Optional[int] = None
     keep_bootstrap: bool = False
     quiet: bool = False
     strict: bool = False
@@ -85,6 +95,13 @@ class Options:
     script_args: List[str] = field(default_factory=list)
     show_help: bool = False
     show_version: bool = False
+    duration: bool = False
+    flow: bool = False
+    metadata: bool = False
+
+    @property
+    def event_mode(self):
+        return self.flow or self.duration or self.metadata
 
 
 def _value(argv: List[str], index: int, option: str) -> str:
@@ -144,6 +161,10 @@ def parse_args(argv: List[str]) -> Options:
             opts.source = True
             index += 1
             continue
+        if token in ("--flow", "--duration", "--metadata"):
+            setattr(opts, token[2:], True)
+            index += 1
+            continue
         if token == "--no-dedupe":
             opts.dedupe = False
             index += 1
@@ -179,10 +200,12 @@ def parse_args(argv: List[str]) -> Options:
             index += 1
             continue
         if token in ("-f", "--format"):
+            opts.explicit_format = True
             opts.fmt = _value(argv, index + 1, token)
             index += 2
             continue
         if token.startswith("--format="):
+            opts.explicit_format = True
             opts.fmt = token.split("=", 1)[1]
             index += 1
             continue
@@ -268,6 +291,10 @@ def _validate(opts: Options) -> None:
         raise UsageError(
             f"unknown --filter {opts.filter_name!r}; use auto, python, c_portable or c_native"
         )
+    if opts.event_mode and not opts.explicit_format:
+        opts.fmt = "json"
+    if opts.max_user_code_stack_length is None and not opts.event_mode:
+        opts.max_user_code_stack_length = 32
     if opts.all_functions:
         if opts.allowed_dirs:
             raise UsageError("--all records every call and cannot be combined with --allowed-dirs")
@@ -286,7 +313,7 @@ def _validate(opts: Options) -> None:
         raise UsageError("missing SCRIPT or -m MODULE")
 
 
-def _run_script(script_arg: str, args: List[str]) -> None:
+def _run_script(script_arg: str, args: List[str], on_entry=None) -> None:
     script = os.path.abspath(script_arg)
     script_dir = os.path.dirname(script)
 
@@ -318,7 +345,12 @@ def _run_script(script_arg: str, args: List[str]) -> None:
         with io.open_code(script) as handle:
             source = handle.read()
         code = compile(source, script, "exec", dont_inherit=True)
-        exec(code, module.__dict__)
+        observer = on_entry() if on_entry else None
+        try:
+            exec(code, module.__dict__)
+        finally:
+            if observer:
+                observer.stop()
     except SystemExit:
         raise
     except KeyboardInterrupt:
@@ -335,13 +367,43 @@ def _run_script(script_arg: str, args: List[str]) -> None:
             sys.modules["__main__"] = saved_main
 
 
-def _run_module(name: str, args: List[str]) -> None:
+def _run_module(name: str, args: List[str], on_entry=None) -> None:
     import runpy
 
     saved_argv = sys.argv[:]
     sys.argv = [name] + list(args)
     try:
-        runpy.run_module(name, run_name="__main__", alter_sys=True)
+        if on_entry is None:
+            runpy.run_module(name, run_name="__main__", alter_sys=True)
+            return
+        # Resolve packages and compile before enabling automatic event collection.
+        spec = importlib.util.find_spec(name)
+        if spec is not None and spec.submodule_search_locations is not None:
+            name += ".__main__"
+            spec = importlib.util.find_spec(name)
+        if spec is None or not hasattr(spec.loader, "get_code"):
+            raise ImportError(f"cannot run module {name!r}")
+        code = spec.loader.get_code(name)
+        if code is None:
+            raise ImportError(f"no code for module {name!r}")
+        module = types.ModuleType("__main__")
+        module.__dict__.update(__spec__=spec, __package__=spec.parent,
+                               __file__=spec.origin, __loader__=spec.loader,
+                               __cached__=spec.cached)
+        saved_main = sys.modules.get("__main__")
+        sys.modules["__main__"] = module
+        sys.argv[0] = spec.origin
+        try:
+            observer = on_entry()
+            try:
+                exec(code, module.__dict__)
+            finally:
+                observer.stop()
+        finally:
+            if saved_main is None:
+                sys.modules.pop("__main__", None)
+            else:
+                sys.modules["__main__"] = saved_main
     except SystemExit:
         raise
     except KeyboardInterrupt:
@@ -427,6 +489,20 @@ def _main(argv: List[str]) -> int:
     except UsageError as exc:
         print(f"callwatch: {exc}", file=sys.stderr)
         return 2
+    recorder_type = Recorder
+    recorder_options = {"matcher": matcher}
+    if opts.event_mode:
+        from .events import EventRecorder
+
+        recorder_type = EventRecorder
+        recorder_options = {
+            "matcher": matcher if opts.allowed_dirs else None,
+            "flow": opts.flow,
+            "duration": opts.duration,
+            "metadata": opts.metadata,
+        }
+    if opts.max_user_code_stack_length is not None:
+        recorder_options["max_user_code_stack_length"] = opts.max_user_code_stack_length
     output_handle = None
     stream = sys.stdout
     if opts.output:
@@ -441,56 +517,69 @@ def _main(argv: List[str]) -> int:
         stream = output_handle
 
     try:
-        recorder = Recorder(
-            matcher,
+        recorder = recorder_type(
             fmt=opts.fmt,
             dedupe=opts.dedupe,
             source=opts.source,
             max_hits=opts.max_hits,
-            max_user_code_stack_length=opts.max_user_code_stack_length,
             keep_bootstrap=opts.keep_bootstrap,
             quiet=opts.quiet,
             cwd=os.getcwd(),
             filter=filter_name,
             full=opts.all_functions,
             stream=stream,
+            **recorder_options,
         )
 
-        if not opts.quiet and opts.fmt != "json":
-            target = f"-m {opts.module}" if opts.module else opts.script
-            if opts.all_functions:
-                what = "all calls"
-            elif opts.allowed_dirs:
-                what = "calls under " + ", ".join(matcher.dirs)
-            else:
-                what = "user code"
-            print(
-                "callwatch: filter=%s, watching %s in %s" % (filter_name, what, target),
-                file=stream,
-                flush=True,
-            )
+        stacks = recorder.stacks if opts.event_mode else recorder
+        started = False
 
-        recorder.start()
+        def start_recording():
+            nonlocal started
+            recorder.start()
+            started = True
+            if not opts.quiet and opts.fmt != "json":
+                target = f"-m {opts.module}" if opts.module else opts.script
+                if opts.all_functions:
+                    what = "all calls"
+                elif opts.allowed_dirs:
+                    what = "calls under " + ", ".join(matcher.dirs)
+                else:
+                    what = "user code"
+                print(
+                    "callwatch: filter=%s, watching %s in %s" % (stacks.filter_name, what, target),
+                    file=stream,
+                    flush=True,
+                )
+
+            return recorder
+
+        # Explicit --all retains the launcher's calls in the original stack report.
+        on_entry = start_recording if opts.event_mode and not opts.all_functions else None
+        if on_entry is None:
+            start_recording()
         try:
             if opts.module:
-                _run_module(opts.module, opts.script_args)
+                _run_module(opts.module, opts.script_args, on_entry)
             else:
-                _run_script(opts.script or "", opts.script_args)
+                _run_script(opts.script or "", opts.script_args, on_entry)
         finally:
-            recorder.stop()
-            try:
-                recorder.finish()
-            except BrokenPipeError:
-                recorder.stdout_broken = True
+            if started:
+                if on_entry is None:
+                    recorder.stop()
+                try:
+                    recorder.finish()
+                except BrokenPipeError:
+                    stacks.stdout_broken = True
     finally:
         if output_handle is not None:
             output_handle.close()
 
-    if recorder.stdout_broken:
+    if stacks.stdout_broken:
         _silence_stdout()
         return 1
 
-    if opts.strict and not recorder.hits:
+    if opts.strict and not (recorder.events if opts.event_mode else recorder.hits):
         print("callwatch: no call matched", file=sys.stderr)
         return 3
     return 0

@@ -2,3 +2,8 @@ __pycache__/
 *.pyc
 build/
 *.so
+
+.venv/
+*.egg-info/
+.ruff_cache/
+dist/

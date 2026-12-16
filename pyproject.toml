@@ -13,5 +13,5 @@ license = { text = "MIT" }
 [project.scripts]
 callwatch = "callwatch.cli:main"
 
-[tool.setuptools]
-packages = ["callwatch"]
+[tool.setuptools.packages.find]
+include = ["callwatch", "callwatch.*"]
