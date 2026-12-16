@@ -14,7 +14,7 @@ watch(summarize)
 watch(count_errors)
 with Path(sys.argv[1]).open("w", encoding="utf-8") as stream:
     with WatchedTimeline(
-        sequence=True, watched=True, metadata=True, stream=stream
+        flow=True, watched=True, metadata=True, stream=stream
     ) as trace:
         result = summarize(batch)
     assert result == expected == 200

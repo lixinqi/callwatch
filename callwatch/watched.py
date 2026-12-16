@@ -138,7 +138,7 @@ class WatchedTimeline(Recorder):
         self,
         matcher=None,
         *,
-        sequence=False,
+        flow=False,
         watched=None,
         native=True,
         metadata=False,
@@ -164,13 +164,13 @@ class WatchedTimeline(Recorder):
         plugins = tuple(plugins)
         # An empty Python context retains its original duration-only default.
         self.watched = (
-            not (sequence or metadata or plugins) if watched is None else watched
+            not (flow or metadata or plugins) if watched is None else watched
         )
-        self.sequence = sequence
+        self.flow = flow
         self.features = [
             key
             for key, enabled in (
-                ("sequence", sequence),
+                ("flow", flow),
                 ("watched", self.watched),
                 ("metadata", metadata),
             )
@@ -511,7 +511,7 @@ class WatchedTimeline(Recorder):
                 "line": code.co_firstlineno,
                 "thread_id": tid,
             }
-            if self.sequence:
+            if self.flow:
                 row.update(ordinal=index, parent_id=parent or None)
             if self.watched:
                 row["start_ns"] = start
@@ -549,8 +549,8 @@ class WatchedTimeline(Recorder):
             "format": (
                 "callwatch/timeline-1"
                 if self.watched
-                else "callwatch/sequence-1"
-                if self.sequence
+                else "callwatch/flow-1"
+                if self.flow
                 else "callwatch/events-1"
             ),
             "stacks": self.stacks.as_dict(),

@@ -18,7 +18,7 @@ from callwatch.matcher import DirectoryMatcher
 from callwatch.recorder import Recorder
 from callwatch.watched import WatchedTimeline
 
-NAMES = ("sequence", "watched", "metadata")
+NAMES = ("flow", "watched", "metadata")
 
 
 def measure():
@@ -85,10 +85,10 @@ def measure():
                     target = "count_errors" if i % 5 else "summarize"
                     assert e["target"].endswith(target)
                     assert ("duration_ns" in e) == ("watched" in mode)
-                    assert ("parent_id" in e) == ("sequence" in mode)
+                    assert ("parent_id" in e) == ("flow" in mode)
                     assert ("inputs" in e) == ("metadata" in mode)
                     assert "incomplete" not in e
-                    if "sequence" in mode:
+                    if "flow" in mode:
                         assert e["parent_id"] == (i - i % 5 + 1 if i % 5 else None)
                     if "watched" in mode:
                         assert 0 <= e["self_ns"] <= e["duration_ns"]

@@ -34,7 +34,7 @@ class WatchedTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             watch(len)
         for native in (True, False):
-            with WatchedTimeline(native=native, watched=True, sequence=True) as t:
+            with WatchedTimeline(native=native, watched=True, flow=True) as t:
                 unmarked()
                 recurse(1)
             data = t.as_dict()
@@ -74,14 +74,47 @@ class WatchedTests(unittest.TestCase):
             ["run", "recurse", "empty"],
         )
 
-    def test_sequence(self):
-        with WatchedTimeline(sequence=True) as t:
+    def test_flow(self):
+        with WatchedTimeline(flow=True) as t:
             recurse(4)
         d = t.as_dict()
-        self.assertEqual(d["format"], "callwatch/sequence-1")
+        self.assertEqual(d["format"], "callwatch/flow-1")
         self.assertEqual(list(d["summary"].values()), [{"calls": 5}])
         self.assertNotIn("start_ns", d["events"][0])
         self.assertEqual([r["parent_id"] for r in d["events"]], [None, 1, 2, 3, 4])
+
+    def test_flow_preorder_and_siblings(self):
+        @watch
+        def d():
+            pass
+
+        @watch
+        def b():
+            d()
+
+        @watch
+        def c():
+            pass
+
+        @watch
+        def a():
+            b()
+            c()
+
+        with WatchedTimeline(flow=True) as trace:
+            a()
+        report = trace.as_dict()
+        self.assertEqual(report["features"], ["flow"])
+        self.assertEqual(report["format"], "callwatch/flow-1")
+        self.assertEqual(report["stacks"]["format"], "callwatch/1")
+        rows = report["events"]
+        self.assertEqual([e["target"].split(".")[-1] for e in rows], list("abdc"))
+        self.assertEqual([e["ordinal"] for e in rows], [1, 2, 3, 4])
+        self.assertEqual(
+            [e["parent_id"] for e in rows],
+            [None, rows[0]["id"], rows[1]["id"], rows[0]["id"]],
+        )
+        self.assertTrue(all("start_ns" not in e for e in rows))
 
     def test_limit_and_overflow(self):
         for native in (True, False):
@@ -91,13 +124,13 @@ class WatchedTests(unittest.TestCase):
             self.assertEqual(t.suppressed, 4)
             self.assertEqual(t.as_dict()["stats"]["incomplete"], 0)
             with WatchedTimeline(
-                max_user_code_stack_length=1, native=native, sequence=True
+                max_user_code_stack_length=1, native=native, flow=True
             ) as t:
                 recurse(2)
                 recurse(0)
             self.assertEqual(t.suppressed, 2)
             self.assertEqual([r["parent_id"] for r in t.events], [None, None])
-            with WatchedTimeline(native=native, watched=True, sequence=True) as t:
+            with WatchedTimeline(native=native, watched=True, flow=True) as t:
                 for _ in range(1025):
                     recurse(1)
             self.assertEqual(len(t.events), 2050)
@@ -112,7 +145,7 @@ class WatchedTests(unittest.TestCase):
                 yield 2
 
         for native in (True, False):
-            with WatchedTimeline(native=native, watched=True, sequence=True) as t:
+            with WatchedTimeline(native=native, watched=True, flow=True) as t:
                 thread = threading.Thread(target=recurse, args=(1,))
                 thread.start()
                 thread.join()
@@ -136,7 +169,7 @@ class WatchedTests(unittest.TestCase):
         async def f():
             await asyncio.sleep(0)
 
-        with WatchedTimeline(sequence=True) as t:
+        with WatchedTimeline(flow=True) as t:
             asyncio.run(f())
         self.assertEqual([r["parent_id"] for r in t.events], [None, None])
         self.assertEqual(t.as_dict()["stats"]["incomplete"], 0)
@@ -204,7 +237,7 @@ class WatchedTests(unittest.TestCase):
                     text=True,
                 )
 
-            for flag in ("--watched", "--sequence"):
+            for flag in ("--watched", "--flow"):
                 p = run(flag, "--strict")
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertEqual(
@@ -228,7 +261,7 @@ class WatchedTests(unittest.TestCase):
                         "-m",
                         "callwatch",
                         "--watched",
-                        "--sequence",
+                        "--flow",
                         *flags,
                         str(path),
                     ],
@@ -284,7 +317,7 @@ class WatchedTests(unittest.TestCase):
         self.assertEqual(t.as_dict()["stats"]["incomplete"], 0)
 
     def test_global_selection_does_not_capture_callwatch(self):
-        with WatchedTimeline(full=True, sequence=True) as t:
+        with WatchedTimeline(full=True, flow=True) as t:
             unmarked()
         self.assertEqual([e["parent_id"] for e in t.events], [None, 1])
         self.assertEqual(t.as_dict()["scope"], "all")

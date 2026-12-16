@@ -34,7 +34,7 @@ what to record:
                        third-party packages (default: user code only)
 
 optional event fields (added to the original stack report):
-      --sequence       entry order and recorded parent ID
+      --flow           function call flow: entry order and recorded parent ID
       --watched        start, end, inclusive and self time
       --metadata       argument and result types, caller line and available task ID
   JSON includes the original callwatch/1 report under stacks. Markers only
@@ -95,12 +95,12 @@ class Options:
     show_help: bool = False
     show_version: bool = False
     watched: bool = False
-    sequence: bool = False
+    flow: bool = False
     metadata: bool = False
 
     @property
     def event_mode(self):
-        return self.sequence or self.watched or self.metadata
+        return self.flow or self.watched or self.metadata
 
 
 def _value(argv: List[str], index: int, option: str) -> str:
@@ -160,7 +160,7 @@ def parse_args(argv: List[str]) -> Options:
             opts.source = True
             index += 1
             continue
-        if token in ("--sequence", "--watched", "--metadata"):
+        if token in ("--flow", "--watched", "--metadata"):
             setattr(opts, token[2:], True)
             index += 1
             continue
@@ -467,7 +467,7 @@ def _main(argv: List[str]) -> int:
         recorder_type = WatchedTimeline
         extra = {
             "matcher": matcher if opts.allowed_dirs else None,
-            "sequence": opts.sequence,
+            "flow": opts.flow,
             "watched": opts.watched,
             "metadata": opts.metadata,
         }

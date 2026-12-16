@@ -31,7 +31,7 @@
       "median_ms": 6.662333,
       "delta_pct": 0.13
     },
-    "sequence": {
+    "flow": {
       "samples_ms": [
         6.681792,
         6.647875,
@@ -79,7 +79,7 @@
       "median_ms": 7.480708,
       "delta_pct": 12.43
     },
-    "sequence+watched": {
+    "flow+watched": {
       "samples_ms": [
         6.624125,
         6.772041,
@@ -95,7 +95,7 @@
       "median_ms": 6.672,
       "delta_pct": 0.27
     },
-    "sequence+metadata": {
+    "flow+metadata": {
       "samples_ms": [
         7.882,
         7.4985,
@@ -127,7 +127,7 @@
       "median_ms": 7.485125,
       "delta_pct": 12.49
     },
-    "sequence+watched+metadata": {
+    "flow+watched+metadata": {
       "samples_ms": [
         7.653,
         7.484,

@@ -13,7 +13,7 @@ from callwatch.cli import main
 from callwatch.trace import chrome_trace
 from callwatch.watched import WatchedTimeline
 
-NAMES = ("sequence", "watched", "metadata")
+NAMES = ("flow", "watched", "metadata")
 
 
 def check_stacks(test, before, after):
@@ -37,7 +37,7 @@ class DimensionTests(unittest.TestCase):
         with (
             guard,
             WatchedTimeline(
-                full=True, native=False, metadata=True, sequence=True
+                full=True, native=False, metadata=True, flow=True
             ) as trace,
         ):
             probe()
@@ -70,6 +70,13 @@ class DimensionTests(unittest.TestCase):
                         continue
                     check_stacks(self, baseline, data["stacks"])
                     self.assertEqual(data["features"], enabled)
+                    if "watched" in enabled:
+                        expected_format = "callwatch/timeline-1"
+                    elif "flow" in enabled:
+                        expected_format = "callwatch/flow-1"
+                    else:
+                        expected_format = "callwatch/events-1"
+                    self.assertEqual(data["format"], expected_format)
                     self.assertEqual(data["stats"]["errors"], {})
                     self.assertEqual(data["stats"]["incomplete"], 0)
                     self.assertEqual(len(data["events"]), 1)
@@ -78,7 +85,7 @@ class DimensionTests(unittest.TestCase):
                     self.assertEqual("clock" in data, "watched" in enabled)
                     self.assertEqual("origin_ns" in data, "watched" in enabled)
                     for mode, fields in (
-                        ("sequence", ["ordinal", "parent_id"]),
+                        ("flow", ["ordinal", "parent_id"]),
                         ("watched", ["start_ns", "end_ns", "duration_ns", "self_ns"]),
                         ("metadata", ["inputs", "output", "caller_line"]),
                     ):
@@ -151,7 +158,7 @@ class StackCompatibilityTests(unittest.TestCase):
         for backend in ("auto", "python"):
             flags = ["--source", "--filter", backend]
             expected = self.capture(*flags)
-            report = self.capture("--sequence", *flags)
+            report = self.capture("--flow", *flags)
             check_stacks(self, expected, report["stacks"])
             self.assertEqual(report["scope"], "watched")
             self.assertEqual(report["stacks"]["scope"], "user-code")
@@ -206,7 +213,7 @@ class StackCompatibilityTests(unittest.TestCase):
                     sys.executable,
                     "-m",
                     "callwatch",
-                    "--sequence",
+                    "--flow",
                     "-f",
                     fmt,
                     str(self.script),
@@ -215,4 +222,4 @@ class StackCompatibilityTests(unittest.TestCase):
             )
             lines = result.strip().splitlines()
             self.assertIn("__main__:middle", "\n".join(lines[:-1]))
-            self.assertEqual(json.loads(lines[-1])["features"], ["sequence"])
+            self.assertEqual(json.loads(lines[-1])["features"], ["flow"])

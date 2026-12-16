@@ -76,7 +76,7 @@ def measure(batch_case):
         "directory",
         "watched_python",
         "watched",
-        "sequence",
+        "flow",
     ]
     rows = {m: {"samples_ms": []} for m in modes}
     matcher = DirectoryMatcher([str(ROOT / "benchmarks/inputs")])
@@ -97,7 +97,7 @@ def measure(batch_case):
                 elif mode != "off":
                     rec = WatchedTimeline(
                         native=mode != "watched_python",
-                        sequence=mode == "sequence",
+                        flow=mode == "flow",
                         stream=stream,
                     )
                 t0 = perf_counter_ns()
@@ -125,7 +125,7 @@ def measure(batch_case):
                     if mode == "stacks":
                         assert rec.total_hits == groups * (children + 1)
                     else:
-                        if mode in ("watched", "sequence"):
+                        if mode in ("watched", "flow"):
                             assert rec.backend == "local_c"
                         assert not rec.errors
                         if mode == "all":
@@ -146,7 +146,7 @@ def measure(batch_case):
                                 functions,
                                 groups,
                                 children,
-                                mode != "sequence",
+                                mode != "flow",
                             )
                 if repeat:
                     row["samples_ms"].append(

@@ -10,11 +10,13 @@
 
 | 需要的信息 | 独立开关 | 该项负责的事件字段 |
 |---|---|---|
-| 调用顺序与嵌套 | `--sequence` | `ordinal`、`parent_id` |
+| 函数调用流（进入顺序与父子关系） | `--flow` | `ordinal`、`parent_id` |
 | 主机耗时 | `--watched` | `start_ns`、`end_ns`、`duration_ns`、`self_ns` |
 | 通用参数类型 | `--metadata` | `inputs`、`output`、可用的 `caller_line` 和 `task_id` |
 
-安装后即可使用全部三项，无需额外运行时依赖。未启用 `--watched` 时不对每次调用读时钟。基础 `stacks` 始终保留调用路径；要另外获得逐次事件的父 ID 和序号，请加 `--sequence`。
+安装后即可使用全部三项，无需额外运行时依赖。未启用 `--watched` 时不对每次调用读时钟。基础 `stacks` 始终保留调用路径。
+
+**函数调用流（Function Call Flow）**　命令行用 `--flow`，Python API 用 `WatchedTimeline(flow=True)`。按 `ordinal` 查看函数进入或恢复的顺序，按 `parent_id` 还原同一线程中已记录事件的父子关系。例如 A 先调用 B，再调用 C，B 内部调用 D。进入顺序为 A、B、D、C，B 和 C 的父事件都是 A，D 的父事件是 B。单开调用流不记录时间戳或独立退出序号。需要耗时可加 `--watched`。
 
 ### 选择范围
 
@@ -25,7 +27,7 @@
 | 自动选择范围 | `python -m callwatch --watched -o events.json app.py` |
 | 忽略标记，强制全量 | `python -m callwatch --watched --all -o all.json app.py` |
 | 限定源文件目录 | `python -m callwatch --watched --allowed-dirs="$PWD/src" -o src.json app.py` |
-| 仅记录顺序和嵌套关系 | `python -m callwatch --sequence -o order.json app.py` |
+| 在基础栈上增加调用流 | `python -m callwatch --flow -o flow.json app.py` |
 
 **自动范围**　没有标记时监控全部 Python 函数，包括标准库和第三方依赖。默认排除 Callwatch 自身和导入引导帧。首次执行 `@watch` 或 `watch(fn)` 后，仅保留登记后的标记函数，清除之前的临时事件并重置计数和上限。建议在程序入口先完成登记，再启动任务。只标记但没有实际调用时 `events` 为空，基础 `stacks` 仍保留其他命中的路径。标记既不清空既有基础栈，也不移除未标记的中间函数。显式 `--all` 和 `--allowed-dirs` 优先于自动范围，二者互斥。全量模式可能产生大量事件，特别是导入大型依赖时。
 
@@ -33,13 +35,13 @@
 
 ✅ 表示该配置保留或提供对应能力，— 表示该配置不额外采集。所有新增选项均来自本次 PR。
 
-| 采集能力 | 原版调用栈 | 新版无扩展 | `--sequence` | `--watched` | `--metadata` |
+| 采集能力 | 原版调用栈 | 新版无扩展 | `--flow` | `--watched` | `--metadata` |
 |---|:---:|:---:|:---:|:---:|:---:|
 | 函数标识、文件和调用位置 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 完整调用帧链（含未标记的中间函数） | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 调用栈去重与命中计数（次） | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 逐次采栈、源码、范围与深度选项 | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 逐次事件的入口序号与父 ID | — | — | ✅ | — | — |
+| 调用流的进入顺序与父事件 ID | — | — | ✅ | — | — |
 | 开始时间、结束时间、总耗时与自身耗时（ns） | — | — | — | ✅ | — |
 | 参数与返回类型、容器长度、可用的调用行号与任务 ID | — | — | — | — | ✅ |
 
@@ -64,9 +66,9 @@ process(100)
 保存为 `example.py`，可分别执行以下命令。将所有采集参数放在脚本名或 `-m` 之前。
 
 ```bash
-python -m callwatch --sequence -o order.json example.py
+python -m callwatch --flow -o flow.json example.py
 python -m callwatch --watched --strict -o times.json example.py
-python -m callwatch --sequence --watched --metadata -o events.json example.py
+python -m callwatch --flow --watched --metadata -o events.json example.py
 python -m callwatch.trace events.json events.trace.json
 python -m callwatch --metadata -o types.json example.py
 ```
@@ -80,7 +82,7 @@ python -m callwatch --metadata -o types.json example.py
 ```python
 from callwatch.watched import WatchedTimeline
 
-with WatchedTimeline(sequence=True, watched=True) as recording:
+with WatchedTimeline(flow=True, watched=True) as recording:
     process(100)
 
 report = recording.as_dict()
@@ -96,7 +98,7 @@ for name, row in sorted(summary.items(), key=lambda item: -item[1]["self_ns"]):
 
 - `stacks` 是完整的 `callwatch/1` 对象，不由事件重建，包含 `hits`、`stats`、`filter`、`scope` 和 `allowed_dirs`。`@watch` 标记 A 和 C 时，基础栈仍可保留 A → B → C 的中间 B；同一父函数在两行调用 C，仍得到两条独立路径。原始帧过滤和深度限制继续生效。
 - 扩展默认输出 JSON。显式 `-f text` / `-f oneline` 时，先输出原版调用栈，最后追加一行扩展 JSON。`--source`、`--no-dedupe`、`--keep-bootstrap` 和基础栈过滤器继续可用。
-- 先检查 `features`、`scope`、`backend`，并单独检查 `stacks.scope` 和 `stacks.filter`。事件共有 `id`、`target`、`file`、`line`、`thread_id`。计时报告使用 `callwatch/timeline-1`，其余包含顺序的报告使用 `callwatch/sequence-1`，其他事件报告使用 `callwatch/events-1`。请按 `features` 判断字段。
+- 先检查 `features`、`scope`、`backend`，并单独检查 `stacks.scope` 和 `stacks.filter`。事件共有 `id`、`target`、`file`、`line`、`thread_id`。计时报告使用 `callwatch/timeline-1`，其余包含调用流的报告使用 `callwatch/flow-1`，其他事件报告使用 `callwatch/events-1`。请按 `features` 判断字段。
 - 通用摘要只记录类型、长度等，对内建 list、tuple、dict 最多遍历两层，每层取前 8 项，不保存键、原始数值或对象 repr。自定义对象默认只记录类型名。
 - 标记按代码对象选取，同一函数的多个实例或共享代码的闭包会一起命中。带包装装饰器时建议把 `@watch` 放在紧挨函数定义的位置。只支持 Python 函数或方法。没有命中时可通过 `--strict` 获得退出码 3。用 `--max-hits` 约束记录量，超限事件计入 `stats.suppressed`。`stats.calls` 仅统计选定范围内的调用段。
 - Python 3.12+ 使用 `sys.monitoring`。全量和目录模式使用全局回调，标记模式使用局部回调，异常展开和生成器 throw 事件单独筛选。支持的 POSIX CPython 环境使用同一个 C 扩展缓冲区。JSON 的 `backend` 为 `global_c` 或 `local_c`。扩展未构建或指定 `--filter=python` 时回退到 `global_python` 或 `local_python`。无可用监听槽位或 Python 3.12 之前回退到 `profile`，仅覆盖启动线程和之后通过 threading 新建的线程。
@@ -105,7 +107,7 @@ for name, row in sorted(summary.items(), key=lambda item: -item[1]["self_ns"]):
 
 `--filter` 选择基础栈后端；扩展事件在可用时使用 C 缓冲，`--filter=python` 也关闭原生事件缓冲。事件不去重。`--max-hits` 分别约束基础栈与事件，两者独立计数，不能由事件配额耗尽阻止基础采栈。`--max-user-code-stack-length` 显式设置时同时作用于原版栈深度与当前线程的已记录事件嵌套深度；默认基础栈上限为 32 帧，事件深度无限制。事件在内存中保留至输出。检查 `stacks.stats.suppressed`、`stats.suppressed`、`stats.errors` 和 `stats.incomplete` 后再进行对比。
 
-- `events` 按采集入口顺序编号。启用 `--sequence` 时，`parent_id` 指向同线程最近的已记录父事件。跨线程可按 `start_ns` 对齐，时间先后不能证明队列依赖。协程和生成器按每次进入到挂起或退出分别计时，挂起期间不计入该段。Python profile 对异常退出和返回 None 均可能给出 None，不据此判断成功。
+- `events` 按采集入口顺序编号。启用 `--flow` 时，`parent_id` 指向同线程最近的已记录父事件。跨线程可按 `start_ns` 对齐，时间先后不能证明队列依赖。协程和生成器按每次进入到挂起或退出分别计时，挂起期间不计入该段。Python profile 对异常退出和返回 None 均可能给出 None，不据此判断成功。
 - `start_ns`、`end_ns` 使用主机单调时钟。相对时间为 `start_ns - origin_ns`。事件的 `duration_ns` 包含子调用，`self_ns` 扣除直接记录到的子事件耗时，仍含未观测的调用、等待和部分采集开销。停止时仍未返回的事件不纳入汇总。`summary` 按目标函数累计各段，嵌套和递归的 inclusive 时间不能直接相加当作总时延。
 - `pid` 在报告顶层，`thread_id` 为原生线程 ID。独立工作进程需要在其内部启用采集。跨运行时按源文件、函数和调用上下文匹配，避免直接比较进程内 ID。
 - 评估业务耗时应另测关闭采集的基线。高频短调用还要考虑整理和写出事件的开销，见[实验与逐轮结果](benchmarks/README.md)。

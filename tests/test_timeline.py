@@ -30,14 +30,14 @@ def fails():
     raise ValueError("expected")
 
 
-def sequence():
+def yield_values():
     yield 1
     yield 2
 
 
 class Tests(unittest.TestCase):
     def test_nested_duration(self):
-        with WatchedTimeline(MATCH, sequence=True, watched=True) as t:
+        with WatchedTimeline(MATCH, flow=True, watched=True) as t:
             recurse(3)
             leaf(2)
         data = t.as_dict()
@@ -61,7 +61,7 @@ class Tests(unittest.TestCase):
 
         try:
             sys.setprofile(observer)
-            with WatchedTimeline(MATCH, sequence=True, watched=True) as t:
+            with WatchedTimeline(MATCH, flow=True, watched=True) as t:
                 th = threading.Thread(target=recurse, args=(1,))
                 th.start()
                 leaf(1)
@@ -80,14 +80,14 @@ class Tests(unittest.TestCase):
             sys.setprofile(prev)
 
     def test_generators_and_exceptions(self):
-        with WatchedTimeline(MATCH, sequence=True, watched=True) as t:
+        with WatchedTimeline(MATCH, flow=True, watched=True) as t:
             with self.assertRaises(ValueError):
                 fails()
-            self.assertEqual(list(sequence()), [1, 2])
+            self.assertEqual(list(yield_values()), [1, 2])
             leaf(9)
         self.assertTrue(all(e["parent_id"] is None for e in t.events))
         self.assertEqual(t.as_dict()["stats"]["incomplete"], 0)
-        self.assertEqual(sum(e["target"].endswith("sequence") for e in t.events), 3)
+        self.assertEqual(sum(e["target"].endswith("yield_values") for e in t.events), 3)
 
     def test_coroutines(self):
         async def job():
@@ -97,7 +97,7 @@ class Tests(unittest.TestCase):
 
         async def run():
             with WatchedTimeline(
-                MATCH, metadata=True, sequence=True, watched=True
+                MATCH, metadata=True, flow=True, watched=True
             ) as t:
                 await asyncio.gather(job(), job())
             return t
@@ -144,7 +144,7 @@ class Tests(unittest.TestCase):
         def stop_inside(t):
             t.stop()
 
-        with WatchedTimeline(MATCH, sequence=True, watched=True) as t:
+        with WatchedTimeline(MATCH, flow=True, watched=True) as t:
             stop_inside(t)
         self.assertEqual(t.as_dict()["stats"]["incomplete"], 1)
         self.assertNotIn("duration_ns", t.events[0])
@@ -170,7 +170,7 @@ class Tests(unittest.TestCase):
     def test_export(self):
         from callwatch.trace import chrome_trace
 
-        with WatchedTimeline(MATCH, sequence=True, watched=True) as t:
+        with WatchedTimeline(MATCH, flow=True, watched=True) as t:
             leaf(1)
         data = chrome_trace(t.as_dict())
         row = data["traceEvents"][0]
