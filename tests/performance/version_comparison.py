@@ -11,7 +11,7 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
-HERE = Path(__file__).resolve().parent
+PERFORMANCE_DIR = Path(__file__).resolve().parent
 MODES = [
     "off",
     "old-auto",
@@ -25,7 +25,9 @@ MODES = [
 
 
 def measure(args):
-    root = args.baseline if args.worker.startswith("old-") else HERE.parent
+    root = (
+        args.baseline if args.worker.startswith("old-") else PERFORMANCE_DIR.parents[1]
+    )
     sys.path.insert(0, str(root))
     import callwatch
     from callwatch.cli import Options, _choose_filter
@@ -33,22 +35,23 @@ def measure(args):
     from callwatch.recorder import Recorder
 
     assert Path(callwatch.__file__).resolve().parent == root.resolve() / "callwatch"
-    from inputs.work import loop, make_batch, summarize
+    from workloads.log_processing import make_batch, summarize
+    from workloads.short_calls import loop
 
     mode = args.worker
-    kind = _choose_filter(Options()) if mode.endswith("-auto") else "python"
-    env = {"python": platform.python_version(), "platform": platform.platform()}
+    filter_name = _choose_filter(Options()) if mode.endswith("-auto") else "python"
+    environment = {"python": platform.python_version(), "platform": platform.platform()}
     batch = make_batch()
 
-    def recorder(case, stream):
+    def create_recorder(case, stream):
         if mode == "off":
             return None
-        scope = HERE / ("unmatched" if case == "miss" else "inputs")
+        scope = PERFORMANCE_DIR / ("unmatched" if case == "miss" else "workloads")
         matcher = DirectoryMatcher([str(scope)])
         if "-" in mode:
             return Recorder(
                 matcher,
-                filter=kind,
+                filter=filter_name,
                 fmt="json",
                 stream=stream,
                 dedupe=mode != "old-every",
@@ -70,7 +73,7 @@ def measure(args):
             result += summarize(batch)
         return result
 
-    rows = {}
+    results = {}
     for case in args.cases:
         if case != "batch" and mode == "old-every":
             continue
@@ -80,46 +83,47 @@ def measure(args):
         for repeat in range(args.repeats + 1):
             gc.collect()
             with tempfile.TemporaryFile(mode="w+") as stream:
-                rec = recorder(case, stream)
-                if rec:
-                    rec.start()
+                recorder = create_recorder(case, stream)
+                if recorder:
+                    recorder.start()
                 start = perf_counter_ns()
                 result = run(case)
-                elapsed = perf_counter_ns() - start
-                if rec:
-                    rec.stop()
+                elapsed_ns = perf_counter_ns() - start
+                if recorder:
+                    recorder.stop()
                     # Old Python recorder may leave the bound callback installed.
                     sys.setprofile(None)
-                    assert not rec.suppressed and not rec._disabled
-                    if hasattr(rec, "errors"):
+                    assert not recorder.suppressed and not recorder._disabled
+                    if hasattr(recorder, "errors"):
                         assert (
-                            not rec.errors and not rec.as_dict()["stats"]["incomplete"]
+                            not recorder.errors
+                            and not recorder.as_dict()["stats"]["incomplete"]
                         )
                 assert reference == result
                 if repeat:
-                    samples.append(elapsed / 1e6)
+                    samples.append(elapsed_ns / 1e6)
                 if repeat == args.repeats:
                     write_ms = size = 0
-                    if rec:
+                    if recorder:
                         start = perf_counter_ns()
-                        rec.finish()
+                        recorder.finish()
                         write_ms = (perf_counter_ns() - start) / 1e6
                         size = stream.tell()
-                    if hasattr(rec, "backend"):
-                        kind = rec.backend
-                    rows[case] = {
+                    if hasattr(recorder, "backend"):
+                        filter_name = recorder.backend
+                    results[case] = {
                         "median_ms": median(samples),
                         "samples_ms": samples,
                         "json_ms": write_ms,
                         "json_bytes": size,
                         "checksum": checksum,
-                        "recorded": len(rec.hits) if rec else 0,
+                        "recorded": len(recorder.hits) if recorder else 0,
                     }
-                del rec
+                del recorder
     return {
-        "environment": env,
-        "filter": kind if mode != "off" else None,
-        "cases": rows,
+        "environment": environment,
+        "filter": filter_name if mode != "off" else None,
+        "cases": results,
     }
 
 
@@ -147,10 +151,10 @@ def main():
         "modes": {},
     }
     for mode in MODES:
-        out = subprocess.check_output(
+        result = subprocess.check_output(
             [sys.executable, __file__, *sys.argv[1:], "--worker", mode], text=True
         )
-        row = json.loads(out)
+        row = json.loads(result)
         report["modes"][mode] = row
         for case, data in row["cases"].items():
             baseline = report["modes"]["off"]["cases"][case]
@@ -158,7 +162,7 @@ def main():
             data["ratio"] = data["median_ms"] / baseline["median_ms"]
         print(
             mode,
-            {k: round(v["median_ms"], 3) for k, v in row["cases"].items()},
+            {key: round(value["median_ms"], 3) for key, value in row["cases"].items()},
             file=sys.stderr,
         )
     print(json.dumps(report, indent=2))

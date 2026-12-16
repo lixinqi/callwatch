@@ -122,7 +122,7 @@ class Recorder:
         self.filter_name = filter
         self.full = full
         self._native = None
-        self._mon = None
+        self._monitoring = None
         self._tool_id = None
         self.cwd = cwd or os.getcwd()
         self.stream = stream if stream is not None else sys.stdout
@@ -189,10 +189,10 @@ class Recorder:
             return False
         return hasattr(sys, "monitoring")
 
-    def _claim_tool_id(self, mon) -> int:
+    def _claim_tool_id(self, monitoring) -> int:
         for tool_id in (3, 4):
             try:
-                mon.use_tool_id(tool_id, "callwatch")
+                monitoring.use_tool_id(tool_id, "callwatch")
             except ValueError:
                 continue
             return tool_id
@@ -212,22 +212,22 @@ class Recorder:
         )
 
         if self._native_use_monitoring():
-            mon = sys.monitoring
-            tool_id = self._claim_tool_id(mon)
-            self._mon = mon
+            monitoring = sys.monitoring
+            tool_id = self._claim_tool_id(monitoring)
+            self._monitoring = monitoring
             self._tool_id = tool_id
             native.seed("c_native" if self.filter_name == "c_native" else "c_portable")
-            events = mon.events
+            events = monitoring.events
             if self.filter_name == "c_native":
                 probe, resume_probe = native.probe_fast, native.probe_fast_resume
             else:
                 probe, resume_probe = native.probe_portable, native.probe_portable_resume
             mask = events.PY_START
-            mon.register_callback(tool_id, events.PY_START, probe)
+            monitoring.register_callback(tool_id, events.PY_START, probe)
             if hasattr(events, "PY_RESUME"):
-                mon.register_callback(tool_id, events.PY_RESUME, resume_probe)
+                monitoring.register_callback(tool_id, events.PY_RESUME, resume_probe)
                 mask |= events.PY_RESUME
-            mon.set_events(tool_id, mask)
+            monitoring.set_events(tool_id, mask)
             return
 
         # Python < 3.12: PyEval_SetProfile, plus a Python shim that installs the
@@ -242,16 +242,16 @@ class Recorder:
         return None
 
     def _stop_native(self) -> None:
-        if self._mon is not None:
-            mon = self._mon
+        if self._monitoring is not None:
+            monitoring = self._monitoring
             tool_id = self._tool_id
-            mon.set_events(tool_id, 0)
+            monitoring.set_events(tool_id, 0)
             for event_name in ("PY_START", "PY_RESUME"):
-                event = getattr(mon.events, event_name, 0)
+                event = getattr(monitoring.events, event_name, 0)
                 if event:
-                    mon.register_callback(tool_id, event, None)
-            mon.free_tool_id(tool_id)
-            self._mon = None
+                    monitoring.register_callback(tool_id, event, None)
+            monitoring.free_tool_id(tool_id)
+            self._monitoring = None
             self._tool_id = None
         else:
             if self._native is not None:

@@ -1,19 +1,11 @@
-def leaf(x):
-    return (x * 17 + 11) & 65535
-
-
-def loop(count):
-    value = 0
-    for _ in range(count):
-        value = leaf(value)
-    return value
-
-
 def make_batch():
     """Four deterministic groups of 500 access-log entries, prepared off-clock."""
     return [
-        [f"GET /items/{i} {500 if (i + group) % 10 == 0 else 200}" for i in range(500)]
-        for group in range(4)
+        [
+            f"GET /items/{item_id} {500 if (item_id + group_index) % 10 == 0 else 200}"
+            for item_id in range(500)
+        ]
+        for group_index in range(4)
     ]
 
 

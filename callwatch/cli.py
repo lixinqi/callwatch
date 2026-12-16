@@ -460,19 +460,19 @@ def _main(argv: List[str]) -> int:
         print(f"callwatch: {exc}", file=sys.stderr)
         return 2
     recorder_type = Recorder
-    extra = {"matcher": matcher}
+    recorder_options = {"matcher": matcher}
     if opts.event_mode:
         from .watched import WatchedTimeline
 
         recorder_type = WatchedTimeline
-        extra = {
+        recorder_options = {
             "matcher": matcher if opts.allowed_dirs else None,
             "flow": opts.flow,
             "watched": opts.watched,
             "metadata": opts.metadata,
         }
     if opts.max_user_code_stack_length is not None:
-        extra["max_user_code_stack_length"] = opts.max_user_code_stack_length
+        recorder_options["max_user_code_stack_length"] = opts.max_user_code_stack_length
     output_handle = None
     stream = sys.stdout
     if opts.output:
@@ -498,7 +498,7 @@ def _main(argv: List[str]) -> int:
             filter=filter_name,
             full=opts.all_functions,
             stream=stream,
-            **extra,
+            **recorder_options,
         )
 
         if not opts.quiet and opts.fmt != "json":
@@ -517,16 +517,22 @@ def _main(argv: List[str]) -> int:
 
         # --all includes the original launcher's stdlib calls. Automatic
         # events start at exec so setup cannot exhaust their event budget.
-        at_exec = opts.event_mode and not opts.module and not opts.all_functions
-        if not at_exec:
+        start_at_script_entry = (
+            opts.event_mode and not opts.module and not opts.all_functions
+        )
+        if not start_at_script_entry:
             recorder.start()
         try:
             if opts.module:
                 _run_module(opts.module, opts.script_args)
             else:
-                _run_script(opts.script or "", opts.script_args, recorder if at_exec else None)
+                _run_script(
+                    opts.script or "",
+                    opts.script_args,
+                    recorder if start_at_script_entry else None,
+                )
         finally:
-            if not at_exec:
+            if not start_at_script_entry:
                 recorder.stop()
             try:
                 recorder.finish()

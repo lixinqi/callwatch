@@ -8,25 +8,30 @@ from pathlib import Path
 def chrome_trace(report):
     if report.get("format") != "callwatch/timeline-1":
         raise ValueError("expected a Callwatch --watched report")
-    spans = []
-    for e in report["events"]:
-        if "end_ns" not in e:
+    trace_events = []
+    for event in report["events"]:
+        if "end_ns" not in event:
             continue
-        spans.append(
+        trace_events.append(
             {
-                "name": e["target"],
+                "name": event["target"],
                 "ph": "X",
                 "cat": "python",
                 "pid": report["pid"],
-                "tid": e["thread_id"],
-                "ts": (e["start_ns"] - report["origin_ns"]) / 1000,
-                "dur": e["duration_ns"] / 1000,
+                "tid": event["thread_id"],
+                "ts": (event["start_ns"] - report["origin_ns"]) / 1000,
+                "dur": event["duration_ns"] / 1000,
                 "args": {
-                    k: v for k, v in e.items() if k not in ("target", "thread_id", "start_ns", "end_ns")
+                    key: value
+                    for key, value in event.items()
+                    if key not in ("target", "thread_id", "start_ns", "end_ns")
                 },
             }
         )
-    return {"traceEvents": sorted(spans, key=lambda s: s["ts"]), "displayTimeUnit": "ns"}
+    return {
+        "traceEvents": sorted(trace_events, key=lambda entry: entry["ts"]),
+        "displayTimeUnit": "ns",
+    }
 
 
 def main():
@@ -37,7 +42,9 @@ def main():
     if args.source.resolve() == args.output.resolve():
         parser.error("use a separate output file")
     data = json.loads(args.source.read_text(encoding="utf-8"))
-    args.output.write_text(json.dumps(chrome_trace(data), ensure_ascii=False), encoding="utf-8")
+    args.output.write_text(
+        json.dumps(chrome_trace(data), ensure_ascii=False), encoding="utf-8"
+    )
 
 
 if __name__ == "__main__":

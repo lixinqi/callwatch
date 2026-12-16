@@ -13,7 +13,7 @@ from callwatch.cli import main
 from callwatch.trace import chrome_trace
 from callwatch.watched import WatchedTimeline
 
-NAMES = ("flow", "watched", "metadata")
+FEATURE_NAMES = ("flow", "watched", "metadata")
 
 
 def check_stacks(test, before, after):
@@ -26,7 +26,7 @@ def check_stacks(test, before, after):
         test.assertEqual(before["stats"][key], after["stats"][key], key)
 
 
-class DimensionTests(unittest.TestCase):
+class CollectionOptionTests(unittest.TestCase):
     def test_no_clocks_without_duration(self):
         def probe():
             return 42
@@ -36,9 +36,7 @@ class DimensionTests(unittest.TestCase):
         )
         with (
             guard,
-            WatchedTimeline(
-                full=True, native=False, metadata=True, flow=True
-            ) as trace,
+            WatchedTimeline(full=True, native=False, metadata=True, flow=True) as trace,
         ):
             probe()
         self.assertNotIn("clock", trace.as_dict())
@@ -55,8 +53,8 @@ class DimensionTests(unittest.TestCase):
                 "    def parse(self, x, label): return x.split(',')\n"
                 "Parser().parse('one,two', 'not-in-report')\n"
             )
-            for bits in itertools.product((False, True), repeat=len(NAMES)):
-                enabled = [k for k, v in zip(NAMES, bits) if v]
+            for bits in itertools.product((False, True), repeat=len(FEATURE_NAMES)):
+                enabled = [k for k, v in zip(FEATURE_NAMES, bits) if v]
                 with self.subTest(enabled=enabled):
                     args = ["--" + k for k in reversed(enabled)]
                     self.assertEqual(
@@ -115,7 +113,7 @@ class DimensionTests(unittest.TestCase):
                     "-S",
                     "-m",
                     "callwatch",
-                    *(f"--{k}" for k in NAMES),
+                    *(f"--{k}" for k in FEATURE_NAMES),
                     str(demo),
                 ],
                 text=True,
@@ -123,7 +121,7 @@ class DimensionTests(unittest.TestCase):
                 check=True,
             )
             report = json.loads(proc.stdout)
-            self.assertEqual(report["features"], list(NAMES))
+            self.assertEqual(report["features"], list(FEATURE_NAMES))
             self.assertEqual(report["stacks"]["format"], "callwatch/1")
             self.assertEqual(report["events"][-1]["output"]["length"], 2)
 

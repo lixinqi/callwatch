@@ -14,7 +14,9 @@ if (
     and not sysconfig.get_config_var("Py_GIL_DISABLED")
 ):
     extensions.append(
-        Extension("callwatch._spans", ["callwatch/_spans.c"], optional=True)
+        Extension(
+            "callwatch._event_buffer", ["callwatch/_event_buffer.c"], optional=True
+        )
     )
 
 setup(ext_modules=extensions)

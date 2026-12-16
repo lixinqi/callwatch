@@ -1,1 +1,7 @@
-include callwatch/_spans.c
+include callwatch/_event_buffer.c
+include CHANGELOG.md CONTRIBUTING.md callwatch-1.schema.json
+recursive-include docs *.md
+recursive-include examples *.py
+recursive-include demo *.py
+recursive-include demo_pkg *.py
+recursive-include tests *.py *.md *.json

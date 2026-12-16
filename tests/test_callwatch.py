@@ -456,7 +456,7 @@ class StackLengthTest(unittest.TestCase):
 
 
 class JsonSchemaTest(unittest.TestCase):
-    """Check the callwatch/1 schema in callwatch-1.schema.json and README.md."""
+    """Check the callwatch/1 schema in callwatch-1.schema.json and docs/report-format.md."""
 
     @staticmethod
     def matches_type(value, name):
@@ -732,6 +732,7 @@ class PipeTest(unittest.TestCase):
             stderr=subprocess.PIPE,
             env={**os.environ, "PYTHONPATH": ROOT},
         )
+        self.addCleanup(proc.stderr.close)
         for _ in range(2):
             proc.stdout.readline()
         proc.stdout.close()
