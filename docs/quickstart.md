@@ -18,17 +18,16 @@ python -m callwatch -f json -o stacks.json examples/process_orders.py
 
 程序打印 `30`，报告写入 `stacks.json`。在 `hits` 中找到目标为 `__main__:subtotal` 的记录，检查 `frames` 末尾的 `checkout → validate_order → subtotal`。同一路径的重复命中累加在 `count` 中。
 
-## 2. 同时观察顺序与时间
+## 2. 查看调用位置
 
 ```bash
-python -m callwatch --flow --duration --strict -o events.json examples/process_orders.py
-python -m callwatch.trace events.json events.trace.json
+python -m callwatch --allowed-dirs="$PWD/demo" --source demo/deco.py
 ```
 
-在 `events.json` 中检查 `features` 是否包含 `flow`、`duration`，`stats.events` 应为 3 个执行段，`stats.errors` 为空。用 Perfetto 打开 `events.trace.json` 查看时间轴。生成 Trace 需要开启 `--duration`。
+在 `decorated` 的栈中可以看到调用它的包装函数 `wrapper`。行号下方会显示对应的源码。
 
 ## 3. 换成自己的入口
 
-将脚本路径替换为程序入口，采集选项写在脚本或 `-m` 之前。首次观察大型应用时优先用绝对目录或提前登记标记函数，避免把依赖初始化全部记录为事件。详见[范围与组合](user-guide.md)。
+将脚本路径替换为程序入口，采集选项写在脚本或 `-m` 之前。首次观察大型应用时，可用 `--allowed-dirs` 限定函数所在目录。详见[使用指南](user-guide.md)。
 
 [返回文档目录](index.md)

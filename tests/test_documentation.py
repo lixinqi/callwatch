@@ -83,10 +83,6 @@ class DocumentationTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0, process.stderr)
         if args[-1] == "examples/process_orders.py":
             self.assertEqual(process.stdout.strip(), "30")
-        if args[-1] == "examples/custom_plugin.py":
-            plugin = json.loads(process.stdout)
-            self.assertEqual(plugin["features"], ["batch_size"])
-            self.assertEqual(plugin["events"][0]["batch_size"], 3)
 
     def test_guide_commands(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -112,32 +108,23 @@ class DocumentationTests(unittest.TestCase):
         def read(name):
             return json.loads((workspace / name).read_text(encoding="utf-8"))
 
-        self.assertEqual(read("stacks.json")["format"], "callwatch/1")
-        flow = read("flow.json")
-        self.assertEqual(flow["format"], "callwatch/events-1")
-        self.assertEqual(flow["features"], ["flow"])
-        self.assertEqual(
-            [event["target"] for event in flow["events"]],
-            ["__main__:checkout", "__main__:subtotal", "__main__:apply_discount"],
-        )
-        self.assertEqual([event["parent_id"] for event in flow["events"]], [None, 1, 1])
-        self.assertEqual([event["ordinal"] for event in flow["events"]], [1, 2, 3])
+        stacks = read("stacks.json")
+        self.assertEqual(stacks["format"], "callwatch/1")
         subtotal = next(
-            hit
-            for hit in flow["stacks"]["hits"]
-            if hit["target"] == "__main__:subtotal"
+            hit for hit in stacks["hits"] if hit["target"] == "__main__:subtotal"
         )
-        self.assertEqual(subtotal["frames"][-2]["function"], "validate_order")
-        self.assertIn("__main__:validate_order", read("directory.json")["summary"])
         self.assertEqual(
-            read("types.json")["events"][1]["inputs"]["prices"]["length"], 3
+            [frame["function"] for frame in subtotal["frames"][-3:]],
+            ["checkout", "validate_order", "subtotal"],
         )
-        self.assertEqual(read("times.json")["features"], ["duration"])
-        self.assertEqual(len(read("events.trace.json")["traceEvents"]), 3)
-        for name in ("batch.json", "combined.json"):
-            report = read(name)
-            self.assertEqual(report["features"], ["flow", "duration", "metadata"])
-            self.assertEqual(report["stacks"]["format"], "callwatch/1")
-            self.assertEqual(report["stats"]["events"], 3)
-            self.assertEqual(report["stats"]["errors"], {})
-            self.assertEqual(report["stats"]["incomplete"], 0)
+        directory = read("directory.json")
+        self.assertEqual(directory["scope"], "allowed-dirs")
+        self.assertEqual(directory["allowed_dirs"], [str(workspace / "examples")])
+        self.assertTrue(directory["hits"])
+        self.assertTrue(all(hit["count"] == 1 for hit in directory["hits"]))
+
+        batch = read("batch.json")
+        self.assertEqual(batch["format"], "callwatch/1")
+        for name, count in (("summarize", 1), ("count_errors", 2)):
+            hits = [hit for hit in batch["hits"] if hit["target"] == "__main__:" + name]
+            self.assertEqual([hit["count"] for hit in hits], [count])

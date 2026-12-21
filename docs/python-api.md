@@ -1,43 +1,41 @@
 # Python API
 
-## 选择函数
+使用 `callwatch.recorder.Recorder` 控制采集的起止位置。例如，先在窗口外预热，再采集一批请求。
 
-在要分析的 Python 函数上加一行 `@watch`。它登记代码对象并返回原函数，不增加包装调用。也可以在程序入口使用 `watch(Parser.parse)` 登记已导入的方法，无需修改依赖库。只登记、未启动采集时不会安装探针。
+```python
+from pathlib import Path
 
-同一代码对象的多个实例或闭包会一起命中。标记包含包装器的函数时，将 `@watch` 放在贴近需要观测的函数定义处。标记在代码对象存活期间有效，适用于当前进程的自动范围窗口。
+from callwatch.matcher import DirectoryMatcher
+from callwatch.recorder import Recorder
 
-长生命周期服务建议在窗口内显式传 `targets=[function]`。该列表独立于全局标记，空列表只保留基础栈。全局登记可通过 `from callwatch import unwatch, clear_watched` 管理。`unwatch(fn)` 撤销一个标记，`clear_watched()` 清空标记。撤销操作只影响后续窗口。运行中的自动窗口仍会接收新登记。
+def measure(directory, function, *args):
+    matcher = DirectoryMatcher([str(Path(directory).resolve())])
+    recording = Recorder(matcher, fmt="json")
+    recording.start()
+    try:
+        result = function(*args)
+    finally:
+        recording.stop()
+    return result, recording.as_dict()
+```
 
-## 控制采集窗口
+每次采集使用新实例。停止后再用 `as_dict()` 读取最终计数。需要写出报告时，构造实例时传入已打开的文本流 `stream`，停止后调用 `finish()`。默认输出流是标准输出。
 
-[完整示例](../examples/record_batch.py) 在窗口外预热，窗口内只处理一批数据，最后核对返回值并写出报告。
+[批处理示例](../examples/record_batch.py) 会先预热，再核对结果并写入报告。在 `batch.json` 的 `hits` 中，`summarize` 命中 1 次，`count_errors` 命中 2 次。
 
 ```bash
 python examples/record_batch.py batch.json
 ```
 
-```python
-from callwatch.events import EventRecorder
-
-def measure(function, *args):
-    with EventRecorder(targets=[function], flow=True, duration=True) as recording:
-        result = function(*args)
-    return result, recording.as_dict()
-```
-
-每个窗口创建一个实例。上下文管理器负责 `start()` 和 `stop()`，退出后再调用 `as_dict()`，或调用 `finish()` 向构造时指定的 `stream` 写出。原始栈可从 `report["stacks"]` 获取。
+## 常用配置
 
 | 构造参数 | 行为 |
 | --- | --- |
-| `EventRecorder()` | 额外计时。CLI 不传任何扩展时只采集基础栈 |
-| `flow=True`、`metadata=True` | 独立选项。指定任一项或插件时，需要计时就显式传 `duration=True` |
-| `matcher=DirectoryMatcher([绝对路径])` | 从 `callwatch.matcher` 导入，限定基础栈和事件的目录 |
-| `targets=[fn]` | 只为本窗口的指定函数采集事件，基础栈仍使用默认用户代码范围 |
-| `full=True` | 显式全量。`full`、`matcher`、`targets` 至多选择一种 |
-| `native=False` | 禁用原生事件缓冲，默认使用 Python 栈过滤器 |
+| `matcher=DirectoryMatcher([绝对路径])` | 只记录定义在指定目录下的函数，保留外层调用者 |
+| `matcher=None, full=True` | 全量采集，包括标准库和第三方依赖 |
+| `fmt="json"` | 使用 `finish()` 输出 JSON。默认 `text`，也可选 `oneline` |
+| `dedupe=False`、`source=True` | 分别对应逐次保留和附加源码 |
 | `max_hits`、`max_user_code_stack_length` | 与[命令行](cli-reference.md)相同的记录额度和深度策略 |
-| `plugins` | [插件](plugins.md)实例序列，默认为空 |
-
-只想记录基础栈时，可以使用 `callwatch.recorder.Recorder`。调用 `start()` 后，用 `try/finally` 保证执行 `stop()`，再读取报告。
+| `filter` | Python API 默认使用 `python`。已构建原生扩展时可以指定支持的 `c_portable` 或 `c_native` |
 
 [返回文档目录](index.md)
