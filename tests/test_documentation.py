@@ -117,6 +117,15 @@ class DocumentationTests(unittest.TestCase):
             [frame["function"] for frame in subtotal["frames"][-3:]],
             ["checkout", "validate_order", "subtotal"],
         )
+        self.assertNotIn("io", subtotal)
+        sampled = next(
+            hit["io"]
+            for hit in read("io.json")["hits"]
+            if hit["target"] == "__main__:subtotal"
+        )
+        self.assertEqual(sampled["inputs"]["prices"]["length"], 3)
+        self.assertEqual(sampled["output"], {"type": "int"})
+
         directory = read("directory.json")
         self.assertEqual(directory["scope"], "allowed-dirs")
         self.assertEqual(directory["allowed_dirs"], [str(workspace / "examples")])

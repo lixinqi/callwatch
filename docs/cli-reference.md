@@ -18,6 +18,7 @@ python -m callwatch --filter=python -f json -o paths.json --allowed-dirs="$PWD/d
 | `-f, --format text\|oneline\|json` | 输出格式，默认 `text` |
 | `-o, --output FILE` | 把 callwatch 的输出写到 FILE。默认为空，写到 stdout |
 | `-s, --source` | 每个帧下面附一行源码 |
+| `--io` | 首次命中每个栈时采集目标函数的输入与输出元信息，默认关闭。与 `--no-dedupe` 合用也只采集第一条 |
 | `--no-dedupe` | 每次命中都单独记录一条栈 |
 | `--max-hits N` | 最多保留 N 条栈。0 表示不限。C 过滤器按内部栈键计数 |
 | `--max-user-code-stack-length N` | user-code 帧数超过 N 时整条不记录，-1 表示不限，默认 32 帧 |

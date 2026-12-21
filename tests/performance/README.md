@@ -37,3 +37,20 @@ git archive 3961798 | tar -xf - -C "$base"
 python tests/performance/version_comparison.py --baseline "$base" > "$results/version_comparison.json"
 echo "$results"
 ```
+
+## 首次输入输出元信息
+
+[stack_io.py](stack_io.py) 在同一进程中随机排列无采集、默认栈和开启 `--io` 三组，预热一轮，记录业务窗口、全程毫秒数和报告字节数。脚本核对业务返回值、每条栈的命中次数、元信息条数及 Tensor 输出形状。[实测数据](../../docs/performance.md)取自下列命令。
+
+在仓库根目录使用前面的 `results` 目录。以下命令启用可选的 PyTorch CPU 负载，需要环境已安装 PyTorch。去掉 `--torch` 可单独测试纯 Python 短函数和 1,001 条不同的栈。
+
+```bash
+reference=$(mktemp -d)
+git archive 3b28c54 | tar -xf - -C "$reference"
+(cd "$reference" && python setup.py build_ext --inplace)
+python tests/performance/stack_io.py --baseline "$reference" --torch --rounds 15 > "$results/baseline.json"
+python tests/performance/stack_io.py --torch --rounds 15 > "$results/native.json"
+python tests/performance/stack_io.py --filter python --torch --rounds 11 > "$results/python.json"
+```
+
+`identity` 和 `relu` 的输入形状为 `[16, 4096]`，矩阵乘法 `project` 使用 `[64, 512]` 和 `[512, 512]`。均为单线程 CPU、float32。纯 Python 过滤器下，重复调用次数缩小至原来的十分之一。`new_sites` 在独立的 1,000 个源码行调用同一函数，加上外层函数共 1,001 条栈，所有过滤器的次数相同。

@@ -90,6 +90,9 @@ static unsigned long long g_max_user_frames = 0;
 static int g_dedupe = 1;
 static CW_TLS int g_in_callback = 0;
 static PyObject *g_cb = NULL;
+/* Only used by the profile fallback when first-hit I/O is enabled. */
+static PyObject *g_pending_io = NULL;
+static PyObject *g_profile_return = NULL;
 
 static void
 clear_thread_stack(void)
@@ -122,6 +125,8 @@ reset_state(void)
     clear_thread_stack();
     clear_codes();
     Py_CLEAR(g_should_record);
+    Py_CLEAR(g_pending_io);
+    Py_CLEAR(g_profile_return);
     g_calls = g_hits = g_suppressed = 0;
     g_max_hits = 0;
     g_max_user_frames = 0;
@@ -598,8 +603,20 @@ profile_hook(PyObject *obj, PyFrameObject *frame, int what, PyObject *arg)
         }
         Py_XDECREF(caller);
     }
-    /* Returns are not needed: entries are dropped lazily when a later call's
-     * caller does not match the top of the shadow stack. */
+    else if (what == PyTrace_RETURN && g_pending_io &&
+             PyDict_GetItem(g_pending_io, (PyObject *)frame)) {
+        /* Repeated hits stay in C, even inside another pending first call. */
+        g_in_callback++;
+        PyObject *result = PyObject_CallFunctionObjArgs(
+            g_profile_return, (PyObject *)frame, arg ? arg : Py_None, NULL);
+        g_in_callback--;
+        if (result) {
+            Py_DECREF(result);
+        }
+        else {
+            PyErr_Clear();
+        }
+    }
     return 0;
 }
 
@@ -612,10 +629,16 @@ start(PyObject *self, PyObject *args)
 {
     PyObject *cb;
     PyObject *should_record = Py_None;
+    PyObject *pending_io = NULL, *profile_return = NULL;
     int dedupe = 1;
     unsigned long long max_hits = 0;
     unsigned long long max_user_frames = 0;
-    if (!PyArg_ParseTuple(args, "O|pKOK", &cb, &dedupe, &max_hits, &should_record, &max_user_frames)) {
+    if (!PyArg_ParseTuple(args, "O|pKOKO!O", &cb, &dedupe, &max_hits, &should_record,
+                          &max_user_frames, &PyDict_Type, &pending_io, &profile_return)) {
+        return NULL;
+    }
+    if (pending_io && (!profile_return || !PyCallable_Check(profile_return))) {
+        PyErr_SetString(PyExc_TypeError, "pending_io requires a return callback");
         return NULL;
     }
     reset_state();
@@ -630,6 +653,10 @@ start(PyObject *self, PyObject *args)
         Py_INCREF(should_record);
         g_should_record = should_record;
     }
+    Py_XINCREF(pending_io);
+    g_pending_io = pending_io;
+    Py_XINCREF(profile_return);
+    g_profile_return = profile_return;
     Py_INCREF(cb);
     Py_XSETREF(g_cb, cb);
     Py_RETURN_NONE;
@@ -718,7 +745,7 @@ capabilities(PyObject *self, PyObject *args)
 }
 
 static PyMethodDef methods[] = {
-    {"start", start, METH_VARARGS, "start(callback, dedupe=True, max_hits=0, should_record=None, max_user_code_stack_length=0)"},
+    {"start", start, METH_VARARGS, "start(callback, dedupe=True, max_hits=0, should_record=None, max_user_code_stack_length=0, [pending_io, profile_return])"},
     {"seed", seed, METH_VARARGS, "seed stack from the current frames"},
     {"stop", stop, METH_NOARGS, "stop and return (calls, unique, suppressed, counts)"},
     {"install_current_thread", install_current_thread, METH_NOARGS, ""},

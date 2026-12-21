@@ -34,6 +34,7 @@ python examples/record_batch.py batch.json
 | `matcher=DirectoryMatcher([绝对路径])` | 只记录定义在指定目录下的函数，保留外层调用者 |
 | `matcher=None, full=True` | 全量采集，包括标准库和第三方依赖 |
 | `fmt="json"` | 使用 `finish()` 输出 JSON。默认 `text`，也可选 `oneline` |
+| `io=True` | 仅首次命中每个栈时记录[输入输出元信息](report-format.md)。默认关闭。开启后在 `stop()` 后调用 `finish()` 输出完整文本 |
 | `dedupe=False`、`source=True` | 分别对应逐次保留和附加源码 |
 | `max_hits`、`max_user_code_stack_length` | 与[命令行](cli-reference.md)相同的记录额度和深度策略 |
 | `filter` | Python API 默认使用 `python`。已构建原生扩展时可以指定支持的 `c_portable` 或 `c_native` |

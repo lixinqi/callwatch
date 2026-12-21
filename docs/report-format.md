@@ -34,6 +34,16 @@
 | `target` | string | 被调用的函数，`模块:限定名`。模块名为空时只有限定名 |
 | `count` | integer，≥ 1 | 这个栈出现的次数。`--no-dedupe` 时每项都是 1 |
 | `frames` | array of object | 从最外层到最内层，至少一项。最后一项是 `target` 对应的函数 |
+| `io` | object，可选 | 仅启用 `--io` 时，记录该栈首次命中的目标函数输入输出 |
+
+### `hits[].io`
+
+- `inputs` 以参数名索引，包含默认参数、可变参数和关键字参数。进入函数时读取，函数内的修改不会改变输入摘要。
+- `outcome` 为 `return` 时，`output` 描述返回值，包括正常返回的 `NoneType`。`yield` 表示生成器或协程挂起，`output` 描述本次挂起时的值。恢复操作沿用原有采栈规则。
+- 首次调用异常退出时标为 `unwind`，停止采集时尚未结束的调用标为 `incomplete`。两者都没有 `output`，不会用后续调用补齐。profile 回调通过退出位置的字节码区分这几种情况。
+- 元信息包含类型名 `type`。内置字符串和字节串记录 `length`。列表、元组和字典额外记录长度和 `items`，只展开两层，每层最多 8 项。字典只取值的摘要，不保存键。
+- 对已加载的 PyTorch Tensor，尽量读取具体的 `shape`、`dtype`、`device`，例如 `{"type":"Tensor","shape":[2,4],"dtype":"torch.bfloat16","device":"cpu"}`。不读取元素，不主动导入 PyTorch。
+- 模块入口和类定义体没有函数参数与返回值，省略 `io`。启用 `--no-dedupe` 时同一栈的后续记录也省略此字段。关闭 `--io` 时所有记录保持原有格式。
 
 ### `frames[]`
 

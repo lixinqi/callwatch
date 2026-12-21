@@ -37,6 +37,7 @@ what to show:
   -f, --format FORMAT  text (default), oneline, json
   -o, --output FILE    write callwatch output to FILE (default: stdout)
   -s, --source         print the source line under every frame
+      --io             capture input and output metadata on the first hit of each stack
       --no-dedupe      print every hit instead of one line per unique stack
       --max-hits N     stop recording new stacks after N (0 = unlimited)
       --max-user-code-stack-length N
@@ -72,6 +73,7 @@ class Options:
     fmt: str = "text"
     output: Optional[str] = None
     source: bool = False
+    io: bool = False
     dedupe: bool = True
     max_hits: int = 0
     max_user_code_stack_length: int = 32
@@ -142,6 +144,10 @@ def parse_args(argv: List[str]) -> Options:
             continue
         if token in ("-s", "--source"):
             opts.source = True
+            index += 1
+            continue
+        if token == "--io":
+            opts.io = True
             index += 1
             continue
         if token == "--no-dedupe":
@@ -446,6 +452,7 @@ def _main(argv: List[str]) -> int:
             fmt=opts.fmt,
             dedupe=opts.dedupe,
             source=opts.source,
+            io=opts.io,
             max_hits=opts.max_hits,
             max_user_code_stack_length=opts.max_user_code_stack_length,
             keep_bootstrap=opts.keep_bootstrap,

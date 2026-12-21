@@ -67,14 +67,21 @@ class Hit:
     frames: List[Frame]
     count: int = 1
     key: int = 0
+    io: Optional[Dict[str, Any]] = None
 
     def as_dict(self) -> Dict[str, Any]:
-        return {
+        data = {
             "index": self.index,
             "target": self.target,
             "count": self.count,
             "frames": [frame.as_dict() for frame in self.frames],
         }
+        if self.io is not None:
+            data["io"] = self.io
+        return data
+
+    def signature(self):
+        return tuple((frame.path, frame.line, frame.function) for frame in self.frames)
 
 
 def _legacy_qualname(frame):
@@ -124,6 +131,7 @@ class Recorder:
         fmt: str = "text",
         dedupe: bool = True,
         source: bool = False,
+        io: bool = False,
         max_hits: int = 0,
         max_user_code_stack_length: int = 32,
         keep_bootstrap: bool = False,
@@ -161,6 +169,11 @@ class Recorder:
         self._frame_cache: Dict[Tuple[str, int, str, str], Frame] = {}
         self._internal_cache: Dict[str, bool] = {}
         self._lock = threading.RLock()
+        self._io = None
+        if io:
+            from ._io import StackIO
+
+            self._io = StackIO(self._lock)
         self._prev_profile = None
         self._prev_thread_profile = None
         self._disabled = False
@@ -198,6 +211,8 @@ class Recorder:
             sys.setprofile(self._prev_profile)
         threading.setprofile(self._prev_thread_profile)
         self._callback = None
+        if self._io is not None:
+            self._io.close()
         if self.dedupe:
             for hit in self.hits:
                 hit.count = self._key_counts.get(hit.key, hit.count)
@@ -209,15 +224,19 @@ class Recorder:
 
         self._native = native
         should_record = None if self.full else self._should_record
+        monitoring = monitoring_api()
+        profile_io = ()
+        if monitoring is None and self._io is not None:
+            profile_io = (self._io.pending, self._io.profile_return)
         native.start(
             self._on_new_stack,
             self.dedupe,
             self.max_hits,
             should_record,
             0 if self.max_user_code_stack_length == -1 else self.max_user_code_stack_length,
+            *profile_io,
         )
 
-        monitoring = monitoring_api()
         if monitoring:
             tool_id = claim_tool_id(monitoring)
             self._monitoring = monitoring
@@ -233,6 +252,8 @@ class Recorder:
             if hasattr(events, "PY_RESUME"):
                 monitoring.register_callback(tool_id, events.PY_RESUME, resume_probe)
                 mask |= events.PY_RESUME
+            if self._io is not None:
+                mask |= self._io.install(monitoring, tool_id)
             monitoring.set_events(tool_id, mask)
             return
 
@@ -256,6 +277,8 @@ class Recorder:
                 event = getattr(monitoring.events, event_name, 0)
                 if event:
                     monitoring.register_callback(tool_id, event, None)
+            if self._io is not None:
+                self._io.close()
             monitoring.free_tool_id(tool_id)
             self._monitoring = None
             self._tool_id = None
@@ -263,6 +286,8 @@ class Recorder:
             if self._native is not None:
                 self._native.uninstall_current_thread()
             threading.setprofile(None)
+            if self._io is not None:
+                self._io.close()
 
         native = self._native
         self._native = None
@@ -282,7 +307,7 @@ class Recorder:
         merged = []
         by_signature = {}
         for hit in self.hits:
-            signature = tuple((frame.path, frame.line, frame.function) for frame in hit.frames)
+            signature = hit.signature()
             known = by_signature.get(signature)
             if known is not None:
                 known.count += hit.count
@@ -314,7 +339,15 @@ class Recorder:
                 key=key,
             )
             self.hits.append(hit)
-            if self.filter_name == "python":
+            if self._io is not None:
+                # Match the final display merge in C, including different bytecode
+                # offsets on one source line. Python already dedupes before entry.
+                if raw[-1] is frame and frame.f_code.co_flags & 0x01:  # CO_OPTIMIZED
+                    signature = None if self.dedupe else key
+                    if self.filter_name != "python":
+                        signature = hit.signature()
+                    self._io.begin(frame, hit, signature)
+            elif self.filter_name == "python":
                 self._emit(hit)
 
     # -- profile hook ------------------------------------------------------
@@ -338,6 +371,8 @@ class Recorder:
                 sys.stderr.write(
                     "callwatch: internal error, tracing disabled: %r\n" % (exc,)
                 )
+        elif event == "return" and self._io is not None and frame in self._io.pending:
+            self._io.profile_return(frame, arg)
         previous = self._prev_profile
         if previous is not None and previous is not self._callback:
             try:
@@ -501,6 +536,8 @@ class Recorder:
             lines.append(f'  File "{frame.file}", line {frame.line}, in {frame.function}')
             if frame.source:
                 lines.append(f"    {frame.source}")
+        if hit.io is not None:
+            lines.append("  io: " + json.dumps(hit.io, ensure_ascii=False))
         lines.append("")
         return "\n".join(lines)
 
@@ -508,6 +545,8 @@ class Recorder:
         chain = " -> ".join(
             f"{frame.file}:{frame.line} {frame.function}" for frame in hit.frames
         )
+        if hit.io is not None:
+            chain += "  io: " + json.dumps(hit.io, ensure_ascii=False)
         return f"[{hit.index}] {hit.target}  {chain}"
 
     # -- reporting ---------------------------------------------------------
@@ -517,7 +556,7 @@ class Recorder:
             self._emit(hit)
 
     def finish(self) -> None:
-        if self.filter_name != "python" and self.fmt != "json":
+        if self.fmt != "json" and (self.filter_name != "python" or self._io is not None):
             self._render_hits()
         if self.fmt == "json":
             json.dump(self.as_dict(), self.stream, indent=2, ensure_ascii=False)
