@@ -1,57 +1,31 @@
-# 根据问题选择采集方式
+# 用调用栈定位执行路径
 
-## 先确定需要的证据
+## 谁调用了这个函数
 
-看一条路径是否执行、执行几次，先用基础栈。要区分同一路径的每次执行，按需追加事件字段。完整对比见[能力矩阵](../README.md)。
-
-| 需要的信息 | 独立开关 | 该项负责的事件字段 |
-|---|---|---|
-| 函数调用流（进入顺序与父子关系） | `--flow` | `ordinal`、`parent_id` |
-| 主机耗时 | `--duration` | `start_ns`、`end_ns`、`duration_ns`、`self_ns` |
-| 通用参数类型 | `--metadata` | `inputs`、`output`、可用的 `caller_line` 和 `task_id` |
-
-## 用同一笔订单对照三个维度
-
-[示例代码](../examples/process_orders.py) 给 `checkout`、`subtotal` 和 `apply_discount` 加了 `@watch`，中间的 `validate_order` 保持原样。
+以[订单示例](../examples/process_orders.py)为例，下面的命令只记录示例目录里的函数，同时保存调用处的源码。
 
 ```bash
-python -m callwatch --flow -o flow.json examples/process_orders.py
-python -m callwatch --duration -o times.json examples/process_orders.py
-python -m callwatch --metadata -o types.json examples/process_orders.py
-python -m callwatch --flow --duration --metadata -o combined.json examples/process_orders.py
+python -m callwatch --allowed-dirs="$PWD/examples" --source --no-dedupe --strict -f json -o directory.json examples/process_orders.py
 ```
 
-| 进入序号 | 函数 | 已记录的父事件 | 基础栈中直接调用它的函数 |
-| ---: | --- | --- | --- |
-| 第 1 个 | `checkout` | 无 | 模块入口 |
-| 第 2 个 | `subtotal` | `checkout` | `validate_order` |
-| 第 3 个 | `apply_discount` | `checkout` | `checkout` |
+在 `directory.json` 的 `hits` 中找到 `target` 为 `__main__:subtotal` 的栈。由内向外读最后三帧，就能定位调用位置。
 
-**调用流**　按 `ordinal` 排列进入或恢复的顺序，用 `parent_id` 关联同一线程最近的已记录父事件。示例中第二、三个事件为兄弟节点，先后进入不代表二者嵌套。单开 `--flow` 不读每次调用的时钟，也不记录独立退出序号。
+| 帧 | 函数 | 对应源码 |
+| --- | --- | --- |
+| `frames[-1]` | `subtotal` | `def subtotal(prices):` |
+| `frames[-2]` | `validate_order` | `return subtotal(prices)` |
+| `frames[-3]` | `checkout` | `amount = validate_order(prices)` |
 
-**主机耗时**　按 `summary` 中的累计 `self_ns` 排序，再用 `calls` 区分调用次数增加和单次执行变慢。订单检查没有独立事件，因此它在子事件之外消耗的时间仍记在 `checkout` 的自身耗时中。需要拆分这部分时，把 `validate_order` 也标记上。
+目录范围决定哪些调用触发采栈。即使外层调用者定义在目录之外，它也可能出现在帧链中。
 
-**参数摘要**　查看 `subtotal` 的 `inputs.prices`，可以读出列表类型和长度 3 项。输出只保留类型摘要。对照两次运行时，用业务断言单独核实结果。
+## 同一路径执行了多少次
 
-## 控制采集范围
-
-没有标记时监控全部 Python 函数，包括标准库和第三方依赖。默认排除 Callwatch 自身和导入引导帧。首次执行 `@watch` 或 `watch(fn)` 后，仅保留登记后的标记函数，清除之前的临时事件并重置计数和上限。建议在程序入口先完成登记，再启动任务。只标记但没有实际调用时 `events` 为空，基础 `stacks` 仍保留其他命中的路径。标记既不清空既有基础栈，也不移除未标记的中间函数。显式 `--all` 和 `--allowed-dirs` 优先于自动范围，二者互斥。全量模式可能产生大量事件，特别是导入大型依赖时。
-
-在标记模式下，基础栈仍默认采集用户代码。显式指定范围时，基础栈与扩展事件都使用该范围。
-
-```bash
-python -m callwatch --flow --allowed-dirs="$PWD/examples" -o directory.json examples/process_orders.py
-python -m callwatch --all --duration --max-hits 2000 -o limited.json examples/process_orders.py
-```
-
-前者会额外看到 `validate_order`。后者最多保留 2,000 个额外事件，基础栈另有相同额度。检查 `stats.suppressed` 与 `stacks.stats.suppressed` 后再比较。
+默认配置将重复命中累计到 `count` 中。一个函数可以从多个位置被调用，要查看函数的总命中次数，需要把所有相同 `target` 的 `count` 加起来。上面的命令指定了 `--no-dedupe`，每次命中都会单独保留，每条记录的 `count` 都是 1。
 
 ## 对照两次运行
 
-1. 固定输入、预热、采集范围、过滤器、深度和配额。分别保存无采集的运行结果和耗时。
-2. 看 [报告自检](report-format.md) 中的截断、异常与未完成事件。结果不完整时先缩短采集窗口。
-3. 按函数、相对路径和调用上下文对齐基础栈，比较缺失路径、新增路径与命中次数。换版本后要考虑代码行号移动。
-4. 用调用流检查顺序和父子关系。事件 ID 只在当前报告内有效。需要解释耗时差异时，两端再加相同的计时选项。
-5. 关闭采集复测端到端耗时。结合[性能对照](performance.md)判断探针和导出的影响。
+1. 固定输入、预热方式、采集范围、过滤器、深度和记录上限。用 `-o` 分别保存报告。
+2. 先检查 `stats.suppressed`。如果有记录被截断，缩小范围或增大 `--max-hits`。超过深度上限的路径也会被跳过。
+3. 按目标函数、相对路径和调用位置比较帧链与次数。跨版本比较时要考虑行号移动，栈编号只在当前报告内有效。
 
 [返回文档目录](index.md)

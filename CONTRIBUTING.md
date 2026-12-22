@@ -7,7 +7,7 @@ python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
 
-完整协议校验可在测试环境安装 `python -m pip install "jsonschema>=4.18"`。未安装时跳过该项，运行库不依赖它。
+测试使用实际的 JSON 输出核对 [调用栈报告格式](callwatch-1.schema.json)，无需额外安装依赖。
 
 只核对文档和示例时运行以下命令。
 
@@ -17,7 +17,7 @@ python -m unittest discover -s tests -p 'test_documentation.py' -v
 
 ## 提交前
 
-- 文件按用途命名，变量表达对象及单位，例如 `parent_id`、`duration_ns`。业务依赖放在使用方的插件中。
+- 文件按用途命名，变量表达对象及单位，例如 `max_hits`、`max_user_code_stack_length`。
 - 同一个 PR 提交实现、测试、[使用指南](docs/index.md)和[变更记录](CHANGELOG.md)。行为变化同时检查 CLI 帮助、API 说明和报告字段。保留原有读者可用的迁移路径。
 - README 只保留快速体验、能力矩阵和导航。图源在[架构页](docs/architecture.md)的 Mermaid 代码块中维护。
 - 运行示例放在 [examples](examples/) 中。文档的 Bash 代码块中，每行使用一条独立的 Python 命令。测试会在临时目录执行采集和示例命令，无需下载依赖或访问外部服务。

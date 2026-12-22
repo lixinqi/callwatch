@@ -166,15 +166,13 @@ class Recorder:
         self._disabled = False
         self.stdout_broken = False
         self._tool_dir = TOOL_DIR
-        self._profile_listener = None
         self._callback = None
 
     # -- lifecycle ---------------------------------------------------------
 
-    def start(self, *, profile_listener=None, full_filter=None) -> None:
-        self._profile_listener = profile_listener
+    def start(self) -> None:
         if self.filter_name != "python":
-            self._start_native(full_filter)
+            self._start_native()
             return
         self._start_python_filter()
 
@@ -200,21 +198,17 @@ class Recorder:
             sys.setprofile(self._prev_profile)
         threading.setprofile(self._prev_thread_profile)
         self._callback = None
-        self._profile_listener = None
-        self._finalize_python_hits()
-
-    def _finalize_python_hits(self) -> None:
         if self.dedupe:
             for hit in self.hits:
                 hit.count = self._key_counts.get(hit.key, hit.count)
 
     # -- native filters ----------------------------------------------------
 
-    def _start_native(self, full_filter) -> None:
+    def _start_native(self) -> None:
         from . import _callwatch as native
 
         self._native = native
-        should_record = full_filter if self.full else self._should_record
+        should_record = None if self.full else self._should_record
         native.start(
             self._on_new_stack,
             self.dedupe,
@@ -344,8 +338,6 @@ class Recorder:
                 sys.stderr.write(
                     "callwatch: internal error, tracing disabled: %r\n" % (exc,)
                 )
-        if self._profile_listener is not None:
-            self._profile_listener(frame, event, arg)
         previous = self._prev_profile
         if previous is not None and previous is not self._callback:
             try:

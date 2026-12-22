@@ -1,4 +1,4 @@
-"""Compare equal target sets with/without local monitoring. Run from repo root."""
+"""Measure stack recording and JSON export separately. Run from repo root."""
 
 import gc
 import json
@@ -10,53 +10,18 @@ import tempfile
 from pathlib import Path
 from time import perf_counter_ns
 
-from workloads.log_processing import count_errors, make_batch, summarize
-from workloads.short_calls import leaf, loop
+from workloads.log_processing import make_batch, summarize
+from workloads.short_calls import loop
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT))
-from callwatch import watch
-from callwatch.events import EventRecorder
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from callwatch.cli import Options, _choose_filter
 from callwatch.matcher import DirectoryMatcher
 from callwatch.recorder import Recorder
-
-
-def check_events(events, functions, groups, children, timed):
-    assert len(events) == groups * (children + 1)
-    names = [f"{function.__module__}:{function.__qualname__}" for function in functions]
-    previous = 0
-    for event_index, event in enumerate(events):
-        group_index = event_index % (children + 1)
-        assert (
-            event["id"] == event_index + 1
-            and event["target"] == names[bool(group_index)]
-        )
-        assert ("parent_id" in event) == (not timed)
-        if not timed:
-            assert event["parent_id"] == (
-                event_index + 1 - group_index if group_index else None
-            )
-            assert "start_ns" not in event
-            continue
-        start, end = event["start_ns"], event["end_ns"]
-        assert previous <= start <= end and end - start == event["duration_ns"]
-        if not group_index:
-            last = end
-            previous = start
-            remaining = event["duration_ns"] - event["self_ns"]
-        else:
-            assert end <= last and event["duration_ns"] == event["self_ns"]
-            remaining -= event["duration_ns"]
-            previous = end
-            if group_index == children:
-                assert remaining == 0
-                previous = last
 
 
 def measure(process_logs):
     if process_logs:
         batch = make_batch()
-        functions = [summarize, count_errors]
         groups, children = 50, 4
 
         def run_workload():
@@ -65,47 +30,26 @@ def measure(process_logs):
                 total += summarize(batch)
             return total
     else:
-        functions = [loop, leaf]
         groups, children = 1, 200000
 
         def run_workload():
             return loop(children)
 
-    for function in functions:
-        assert watch(function) is function
     expected_result = run_workload()
     randomizer = random.Random(42)
-    modes = [
-        "off",
-        "stacks",
-        "all",
-        "directory",
-        "marked_duration_python",
-        "duration",
-        "flow",
-    ]
+    modes = ["off", _choose_filter(Options())]
+    if "python" not in modes:
+        modes.append("python")
     results = {mode: {"samples_ms": []} for mode in modes}
-    matcher = DirectoryMatcher([str(REPO_ROOT / "tests/performance/workloads")])
+    matcher = DirectoryMatcher([str(Path(__file__).resolve().parent / "workloads")])
     for repeat in range(10):
         randomizer.shuffle(modes)
         for mode in modes:
             gc.collect()
             with tempfile.TemporaryFile(mode="w+") as stream:
                 recorder = None
-                if mode == "stacks":
-                    recorder = Recorder(
-                        matcher, filter="c_native", fmt="json", stream=stream
-                    )
-                elif mode == "all":
-                    recorder = EventRecorder(full=True, stream=stream)
-                elif mode == "directory":
-                    recorder = EventRecorder(matcher, stream=stream)
-                elif mode != "off":
-                    recorder = EventRecorder(
-                        native=mode != "marked_duration_python",
-                        flow=mode == "flow",
-                        stream=stream,
-                    )
+                if mode != "off":
+                    recorder = Recorder(matcher, filter=mode, fmt="json", stream=stream)
                 before_start = perf_counter_ns()
                 if recorder:
                     recorder.start()
@@ -121,52 +65,12 @@ def measure(process_logs):
                 assert expected_result == result
                 row = results[mode]
                 if recorder:
-                    assert not recorder.suppressed
-                    row["records"] = len(
-                        recorder.events
-                        if hasattr(recorder, "events")
-                        else recorder.hits
-                    )
-                    row["backend"] = (
-                        recorder.backend
-                        if hasattr(recorder, "backend")
-                        else recorder.filter_name
-                    )
-                    stacks = recorder if mode == "stacks" else recorder.stacks
-                    assert not stacks.suppressed and not stacks._disabled
-                    row["unique_stacks"] = len(stacks.hits)
-                    row["stack_hits"] = stacks.total_hits
-                    if mode == "stacks":
-                        assert recorder.total_hits == groups * (children + 1)
-                    else:
-                        if mode in ("duration", "flow"):
-                            assert recorder.backend == "local_c"
-                        assert not recorder.errors
-                        if mode == "all":
-                            assert recorder.backend == "global_c"
-                            names = [
-                                f"{function.__module__}:{function.__qualname__}"
-                                for function in functions
-                            ]
-                            actual = [
-                                event["target"]
-                                for event in recorder.events
-                                if event["target"] in names
-                            ]
-                            assert (
-                                actual == ([names[0]] + [names[1]] * children) * groups
-                            )
-                            assert all(
-                                event["self_ns"] >= 0 for event in recorder.events
-                            )
-                        else:
-                            check_events(
-                                recorder.events,
-                                functions,
-                                groups,
-                                children,
-                                mode != "flow",
-                            )
+                    assert not recorder.suppressed and not recorder._disabled
+                    assert recorder.total_hits == groups * (children + 1)
+                    assert [hit.count for hit in recorder.hits] == [groups, groups * children]
+                    row["backend"] = recorder.filter_name
+                    row["unique_stacks"] = len(recorder.hits)
+                    row["stack_hits"] = recorder.total_hits
                 if repeat:
                     row["samples_ms"].append(
                         [

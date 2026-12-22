@@ -7,7 +7,8 @@ import sysconfig
 import tempfile
 import unittest
 
-from callwatch.matcher import UserCodeMatcher
+from callwatch.matcher import DirectoryMatcher, UserCodeMatcher
+from callwatch.recorder import Recorder
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CALLWATCH = [sys.executable, "-m", "callwatch"]
@@ -149,6 +150,33 @@ class ScopeMatcherTest(unittest.TestCase):
         self.assertFalse(matcher.match(site_code))
         self.assertFalse(matcher.match(user_site))
         self.assertTrue(matcher.match(local))
+
+
+class RecorderTest(unittest.TestCase):
+    def test_python_filter_restores_profile_and_finalizes_counts(self):
+        previous = sys.getprofile()
+
+        def observer(frame, event, arg):
+            pass
+
+        def leaf():
+            pass
+
+        recorder = Recorder(DirectoryMatcher([TESTS]), fmt="json")
+        try:
+            sys.setprofile(observer)
+            recorder.start()
+            try:
+                for _ in range(3):
+                    leaf()
+            finally:
+                recorder.stop()
+            self.assertIs(sys.getprofile(), observer)
+            leaf()
+            self.assertEqual(recorder.total_hits, 3)
+            self.assertEqual([hit.count for hit in recorder.hits], [3])
+        finally:
+            sys.setprofile(previous)
 
 
 class FullModeTest(unittest.TestCase):
@@ -327,6 +355,27 @@ class JsonOutputTest(unittest.TestCase):
         self.assertEqual(hit["frames"][-1]["function"], "helper")
         self.assertEqual(hit["frames"][-1]["file"], "demo_pkg/util.py")
         self.assertTrue(os.path.isabs(hit["frames"][-1]["path"]))
+
+    def test_distinct_call_sites_keep_sources_and_counts(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "main.py"), "w", encoding="utf-8") as handle:
+                handle.write(
+                    "def leaf(): pass\n"
+                    "def middle():\n"
+                    "    leaf()\n"
+                    "    leaf()\n"
+                    "for _ in range(4): middle()\n"
+                )
+            for backend in ("python", "auto"):
+                with self.subTest(backend=backend):
+                    data = run_json(["--source", "--filter", backend, "main.py"], cwd=root)
+                    leaves = [h for h in data["hits"] if h["target"] == "__main__:leaf"]
+                    self.assertEqual([hit["count"] for hit in leaves], [4, 4])
+                    callers = [hit["frames"][-2] for hit in leaves]
+                    self.assertEqual([frame["line"] for frame in callers], [3, 4])
+                    for frame in callers:
+                        self.assertEqual(frame["function"], "middle")
+                        self.assertEqual(frame["source"], "leaf()")
 
     def test_module_mode_runs_package(self):
         data = run_json(["--allowed-dirs=" + DEMO_PKG, "-m", "demo_pkg.app"])

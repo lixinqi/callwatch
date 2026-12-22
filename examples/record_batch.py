@@ -3,16 +3,14 @@
 import sys
 from pathlib import Path
 
-from callwatch import watch
-from callwatch.events import EventRecorder
+from callwatch.matcher import DirectoryMatcher
+from callwatch.recorder import Recorder
 
 
-@watch
 def count_errors(lines):
     return sum(int(line.split()[-1]) >= 500 for line in lines)
 
 
-@watch
 def summarize(batch):
     return sum(count_errors(lines) for lines in batch)
 
@@ -21,10 +19,13 @@ def main(output_path):
     batch = [["GET / 200", "GET /items 503"], ["GET /items 500"]]
     expected = summarize(batch)
     with output_path.open("w", encoding="utf-8") as stream:
-        with EventRecorder(
-            flow=True, duration=True, metadata=True, stream=stream
-        ) as recording:
+        matcher = DirectoryMatcher([str(Path(__file__).resolve().parent)])
+        recording = Recorder(matcher, fmt="json", stream=stream)
+        recording.start()
+        try:
             result = summarize(batch)
+        finally:
+            recording.stop()
         assert result == expected == 2
         recording.finish()
 

@@ -19,8 +19,7 @@ MODES = [
     "old-python",
     "new-python",
     "old-every",
-    "directory",
-    "metadata",
+    "new-every",
 ]
 
 
@@ -48,21 +47,12 @@ def measure(args):
             return None
         scope = PERFORMANCE_DIR / ("unmatched" if case == "miss" else "workloads")
         matcher = DirectoryMatcher([str(scope)])
-        if "-" in mode:
-            return Recorder(
-                matcher,
-                filter=filter_name,
-                fmt="json",
-                stream=stream,
-                dedupe=mode != "old-every",
-            )
-        from callwatch.events import EventRecorder
-
-        return EventRecorder(
+        return Recorder(
             matcher,
+            filter=filter_name,
+            fmt="json",
             stream=stream,
-            duration=mode == "directory",
-            metadata=mode == "metadata",
+            dedupe=not mode.endswith("-every"),
         )
 
     def run(case):
@@ -75,7 +65,7 @@ def measure(args):
 
     results = {}
     for case in args.cases:
-        if case != "batch" and mode == "old-every":
+        if case != "batch" and mode.endswith("-every"):
             continue
         reference = run(case)
         checksum = str(reference)
@@ -94,11 +84,6 @@ def measure(args):
                     # Old Python recorder may leave the bound callback installed.
                     sys.setprofile(None)
                     assert not recorder.suppressed
-                    if hasattr(recorder, "errors"):
-                        assert (
-                            not recorder.errors
-                            and not recorder.as_dict()["stats"]["incomplete"]
-                        )
                 assert reference == result
                 if repeat:
                     samples.append(elapsed_ns / 1e6)
@@ -109,21 +94,13 @@ def measure(args):
                         recorder.finish()
                         write_ms = (perf_counter_ns() - start) / 1e6
                         size = stream.tell()
-                    if hasattr(recorder, "backend"):
-                        filter_name = recorder.backend
                     results[case] = {
                         "median_ms": median(samples),
                         "samples_ms": samples,
                         "json_ms": write_ms,
                         "json_bytes": size,
                         "checksum": checksum,
-                        "recorded": len(
-                            recorder.events
-                            if hasattr(recorder, "events")
-                            else recorder.hits
-                        )
-                        if recorder
-                        else 0,
+                        "recorded": len(recorder.hits) if recorder else 0,
                     }
                 del recorder
     return {
