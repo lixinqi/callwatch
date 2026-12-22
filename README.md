@@ -23,6 +23,31 @@ python -m callwatch -f json -o stacks.json examples/process_orders.py
 | 记录规模 | 最多 32 个用户代码帧，栈数不限 | `--max-user-code-stack-length` 和 `--max-hits` |
 | 报告格式 | 多行文本 | `-f oneline` 或 `-f json`，用 `-o` 单独写入文件 |
 
+## 比较两次运行
+
+两次运行之间代码可能变动，因此按栈中每一帧的函数名比较，忽略文件路径、行号和命中次数。分别保存两次运行的 JSON 报告后，可以直接计算 0 到 1 之间的 Jaccard 距离：
+
+```bash
+python -m callwatch -f json -o before.json examples/process_orders.py
+python -m callwatch -f json -o after.json examples/process_orders.py
+python -m get_stacks_diff_by_func_name before.json after.json
+```
+
+也可以在 Python 中调用两个函数，先转换报告再比较：
+
+```python
+from convert_callwatch_results_to_set_of_func_names import (
+    convert_callwatch_results_to_set_of_func_names,
+)
+from get_stacks_diff_by_func_name import get_stacks_diff_by_func_name
+
+before = convert_callwatch_results_to_set_of_func_names("before.json")
+after = convert_callwatch_results_to_set_of_func_names("after.json")
+print(get_stacks_diff_by_func_name(before, after))
+```
+
+两份报告的函数名栈集合相同时距离为 0。输入要求、公式和边界见[比较两次运行](docs/compare-runs.md)。
+
 ## 文档
 
 - [快速入门](docs/quickstart.md) · [使用指南](docs/user-guide.md) · [全部文档](docs/index.md)
