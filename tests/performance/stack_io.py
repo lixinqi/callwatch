@@ -1,4 +1,4 @@
-"""Compare stack-only and first-hit I/O recording, including JSON export."""
+"""Compare stack recording with first-hit I/O per function or per stack."""
 
 import argparse
 import gc
@@ -46,16 +46,28 @@ def workloads(torch, scale):
     exec(code, namespace)  # noqa: S102 - fixed synthetic source, no user input
     yield "new_sites", namespace["sites"], (target, value), [1] * 1001
 
+    # Keep the number of paths fixed but give each call a distinct function.
+    definitions = "".join(f"def f{i}(x): return x\n" for i in range(1000))
+    calls = "".join(f"    x = f{i}(x)\n" for i in range(1000))
+    source = definitions + "def functions(x):\n" + calls + "    return x\n"
+    code = compile(source, str(HERE / "workloads" / "functions.py"), "exec")
+    exec(code, namespace)  # noqa: S102 - fixed synthetic source, no user input
+    yield "new_functions", namespace["functions"], (value,), [1] * 1001
+
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--torch", action="store_true")
     parser.add_argument("--filter", default="auto")
     parser.add_argument("--rounds", type=int, default=11)
-    parser.add_argument("--baseline", type=Path, help="Run only the reference checkout")
+    reference = parser.add_mutually_exclusive_group()
+    reference.add_argument("--baseline", type=Path, help="Stack-only checkout")
+    reference.add_argument(
+        "--per-stack", type=Path, help="Previous per-stack I/O checkout"
+    )
     args = parser.parse_args()
     assert __debug__, "run with assertions enabled"
-    root = (args.baseline or HERE.parents[1]).resolve()
+    root = (args.baseline or args.per_stack or HERE.parents[1]).resolve()
     sys.path.insert(0, str(root))
     import callwatch
     from callwatch.cli import Options, _choose_filter
@@ -77,12 +89,16 @@ def main():
         "torch": torch.__version__ if torch else None,
         "filter": backend,
         "rounds": args.rounds,
+        "io_scope": None
+        if args.baseline
+        else ("stack" if args.per_stack else "function"),
         "cases": {},
     }
     rng = random.Random(42)
     modes = ["off", "baseline"] if args.baseline else ["off", "stack", "io"]
     for name, fn, inputs, counts in workloads(torch, 10 if backend == "python" else 1):
         expected = fn(*inputs)
+        functions = 2 if name == "new_sites" else len(counts)
         rows = {mode: {"work_ms": [], "total_ms": []} for mode in modes}
         for repeat in range(args.rounds + 1):
             rng.shuffle(modes)
@@ -117,7 +133,16 @@ def main():
                         assert not recorder.suppressed and not recorder._disabled
                         assert [h.count for h in recorder.hits] == counts
                         sampled = [h for h in recorder.hits if getattr(h, "io", None)]
-                        assert len(sampled) == (len(counts) if mode == "io" else 0)
+                        n_samples = len(counts) if args.per_stack else functions
+                        assert len(sampled) == (n_samples if mode == "io" else 0)
+                        refs = [h for h in recorder.hits if getattr(h, "io_ref", None)]
+                        assert len(refs) == (len(counts) - n_samples if sampled else 0)
+                        for hit in refs:
+                            owner = recorder.hits[hit.io_ref - 1]
+                            assert owner.io and owner.target == hit.target
+                            assert owner.index < hit.index and hit.io is None
+                        row["samples"] = len(sampled)
+                        row["references"] = len(refs)
                         assert all(h.io["outcome"] == "return" for h in sampled)
                         if sampled and torch and name != "short":
                             assert sampled[-1].io["output"]["shape"] == list(
@@ -140,6 +165,7 @@ def main():
         report["cases"][name] = {
             "hits": sum(counts),
             "unique": len(counts),
+            "functions": functions,
             "modes": rows,
         }
     print(json.dumps(report, indent=2))

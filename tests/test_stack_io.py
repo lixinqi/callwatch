@@ -63,7 +63,7 @@ class StackIOTests(unittest.TestCase):
         self.assertNotIn("internal error", result.stderr)
         return json.loads(result.stdout) if fmt == "json" else result.stdout
 
-    def test_snapshot_once_per_site_with_unchanged_counts(self):
+    def test_snapshot_once_per_function_with_unchanged_stacks(self):
         source = """
             def f(x, /, *rest, option, **kw):
                 x.append(3)
@@ -79,16 +79,15 @@ class StackIOTests(unittest.TestCase):
                 hits = [h for h in report["hits"] if h["target"] == "__main__:f"]
                 self.assertEqual([h["count"] for h in hits], [3, 3])
                 self.assertNotIn("hidden-value", json.dumps(report))
-                self.assertEqual(
-                    [h["io"]["inputs"]["x"]["length"] for h in hits], [0, 2]
-                )
-                self.assertEqual([h["io"]["output"]["length"] for h in hits], [1, 3])
+                self.assertEqual(hits[0]["io"]["inputs"]["x"]["length"], 0)
+                self.assertEqual(hits[0]["io"]["output"]["length"], 1)
+                self.assertEqual(hits[1]["io_ref"], hits[0]["index"])
+                self.assertNotIn("io", hits[1])
                 args = hits[0]["io"]["inputs"]
                 self.assertEqual(args["rest"]["items"], [{"type": "int"}])
                 self.assertEqual(args["option"], {"type": "bool"})
                 self.assertEqual(args["kw"]["items"], [{"type": "str", "length": 12}])
-                for hit in hits:
-                    del hit["io"]
+                del hits[0]["io"], hits[1]["io_ref"]
                 self.assertEqual(plain, report)
 
     def test_repeated_calls_are_not_described_even_without_dedupe(self):
@@ -112,12 +111,15 @@ class StackIOTests(unittest.TestCase):
                         try:
                             for x in range(10):
                                 leaf(x)
+                                leaf("other call site")
                         finally:
                             recorder.stop()
                     self.assertEqual(describe.call_count, 2)
-                    self.assertEqual(len(recorder.hits), 1 if dedupe else 10)
+                    self.assertEqual(len(recorder.hits), 2 if dedupe else 20)
                     self.assertEqual(recorder.hits[0].io["output"], {"type": "int"})
-                    self.assertTrue(all(h.io is None for h in recorder.hits[1:]))
+                    for hit in recorder.hits[1:]:
+                        self.assertIsNone(hit.io)
+                        self.assertEqual(hit.io_ref, recorder.hits[0].index)
 
     def test_same_line_calls_keep_only_the_first_sample(self):
         source = """
@@ -131,6 +133,44 @@ class StackIOTests(unittest.TestCase):
                 hits = [h for h in report["hits"] if h["target"].endswith(":visit")]
                 self.assertEqual([h["count"] for h in hits], [2])
                 self.assertEqual(hits[0]["io"]["output"], {"type": "str", "length": 5})
+
+    def test_reference_uses_final_index_after_same_line_merge(self):
+        source = """
+            def first(): pass
+            def second(x): return x
+            first(), first()
+            second(1)
+            second("later")
+        """
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                hits = self.capture(backend, source, "--io")["hits"]
+                self.assertEqual([h["count"] for h in hits], [1, 2, 1, 1])
+                self.assertEqual(hits[-1]["io_ref"], hits[-2]["index"])
+                self.assertEqual(hits[-2]["io"]["output"], {"type": "int"})
+
+    def test_function_identity_across_instances_aliases_and_redefinition(self):
+        source = """
+            class Layer:
+                def apply(self, x): return x
+            alias = Layer().apply
+            alias(1)
+            Layer().apply("other")
+            def f(x): return x
+            f(1)
+            def f(x): return x
+            f("new")
+        """
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                hits = self.capture(backend, source, "--io")["hits"]
+                methods = [h for h in hits if h["target"].endswith("Layer.apply")]
+                self.assertEqual(len(methods), 2)
+                self.assertEqual(methods[1]["io_ref"], methods[0]["index"])
+                functions = [h for h in hits if h["target"] == "__main__:f"]
+                self.assertEqual(
+                    [h["io"]["output"]["type"] for h in functions], ["int", "str"]
+                )
 
     def test_completed_samples_release_arguments_and_results(self):
         class Payload:
@@ -185,6 +225,8 @@ class StackIOTests(unittest.TestCase):
             def sometimes(x):
                 if x:
                     raise RuntimeError('secret')
+            def returns_none():
+                return None
             def values():
                 yield 2
             descend(3)
@@ -194,24 +236,32 @@ class StackIOTests(unittest.TestCase):
                 except RuntimeError:
                     pass
             sometimes(False)
+            returns_none()
             list(values())
         """
         for backend in BACKENDS:
             with self.subTest(backend=backend):
                 report = self.capture(backend, source, "--io")
                 hits = report["hits"]
-                desc = [
-                    h["io"]["output"] for h in hits if h["target"].endswith(":descend")
-                ]
-                self.assertEqual([d["length"] for d in desc], [3, 2, 1, 0])
+                desc = [h for h in hits if h["target"].endswith(":descend")]
+                self.assertEqual(len(desc), 4)
+                self.assertEqual(desc[0]["io"]["output"]["length"], 3)
+                for h in desc[1:]:
+                    self.assertEqual(h["io_ref"], desc[0]["index"])
+                    self.assertNotIn("io", h)
                 calls = [h for h in hits if h["target"].endswith(":sometimes")]
                 self.assertEqual(calls[0]["count"], 2)
                 self.assertEqual(calls[0]["io"]["outcome"], "unwind")
                 self.assertNotIn("output", calls[0]["io"])
-                self.assertEqual(calls[1]["io"]["output"], {"type": "NoneType"})
-                values = [h["io"] for h in hits if h["target"].endswith(":values")]
-                self.assertEqual(values[0]["outcome"], "yield")
-                self.assertEqual(values[0]["output"], {"type": "int"})
+                self.assertEqual(calls[1]["io_ref"], calls[0]["index"])
+                self.assertNotIn("io", calls[1])
+                normal = next(h for h in hits if h["target"].endswith(":returns_none"))
+                self.assertEqual(normal["io"]["output"], {"type": "NoneType"})
+                values = [h for h in hits if h["target"].endswith(":values")]
+                self.assertEqual(values[0]["io"]["outcome"], "yield")
+                self.assertEqual(values[0]["io"]["output"], {"type": "int"})
+                for h in values[1:]:
+                    self.assertEqual(h["io_ref"], values[0]["index"])
 
     def test_concurrent_returns_do_not_replace_the_first_sample(self):
         source = """
@@ -222,10 +272,12 @@ class StackIOTests(unittest.TestCase):
                     entered.set()
                     assert release.wait(5)
                 return x
+            def other_path():
+                work(0)
             first = Thread(target=work, args=("private",))
             first.start()
             assert entered.wait(5)
-            second = Thread(target=work, args=(0,))
+            second = Thread(target=other_path)
             second.start()
             second.join()
             release.set()
@@ -235,7 +287,8 @@ class StackIOTests(unittest.TestCase):
             with self.subTest(backend=backend):
                 report = self.capture(backend, source, "--io")
                 calls = [h for h in report["hits"] if h["target"].endswith(":work")]
-                self.assertEqual([h["count"] for h in calls], [2])
+                self.assertEqual([h["count"] for h in calls], [1, 1])
+                self.assertEqual(calls[1]["io_ref"], calls[0]["index"])
                 self.assertEqual(calls[0]["io"]["output"], {"type": "str", "length": 7})
 
     def test_close_while_first_call_active(self):
@@ -290,10 +343,11 @@ class StackIOTests(unittest.TestCase):
             for fmt in ("text", "oneline"):
                 with self.subTest(backend=backend, fmt=fmt):
                     out = self.capture(
-                        backend, "def f(x): return x\nf(1)", "--io", fmt=fmt
+                        backend, "def f(x): return x\nf(1)\nf(2)", "--io", fmt=fmt
                     )
                     self.assertIn('"output": {"type": "int"}', out)
                     self.assertEqual(out.count("io: "), 1)
+                    self.assertEqual(out.count("io_ref: #2"), 1)
 
     @unittest.skipUnless(find_spec("torch"), "optional torch not installed")
     def test_tensor_shape_dtype_and_device(self):
@@ -317,10 +371,13 @@ class StackIOTests(unittest.TestCase):
                 try:
                     for tensor in tensors:
                         layer(tensor)
+                    layer(tensors[-1])
                 finally:
                     recorder.stop()
                 hit = recorder.hits[0]
                 self.assertEqual(hit.count, 2)
+                self.assertEqual(recorder.hits[1].io_ref, hit.index)
+                self.assertIsNone(recorder.hits[1].io)
                 info = {"type": "Tensor", "dtype": "torch.bfloat16", "device": "cpu"}
                 self.assertEqual(hit.io["inputs"]["x"], {**info, "shape": [2, 4]})
                 self.assertEqual(hit.io["output"], {**info, "shape": [4, 2]})

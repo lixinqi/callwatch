@@ -38,19 +38,27 @@ python tests/performance/version_comparison.py --baseline "$base" > "$results/ve
 echo "$results"
 ```
 
-## 首次输入输出元信息
+## 按函数采集输入输出
 
-[stack_io.py](stack_io.py) 在同一进程中随机排列无采集、默认栈和开启 `--io` 三组，预热一轮，记录业务窗口、全程毫秒数和报告字节数。脚本核对业务返回值、每条栈的命中次数、元信息条数及 Tensor 输出形状。[实测数据](../../docs/performance.md)取自下列命令。
+[stack_io.py](stack_io.py) 预热一轮，再随机排列无采集、默认栈和开启 `--io` 三种配置。每轮检查业务结果、栈数、各栈命中次数、样本数、引用目标和 Tensor 输出形状。输出保留业务耗时 `work_ms` 和全程耗时 `total_ms` 的原始样本与中位数，以及 JSON 字节数 `bytes`、样本数 `samples` 和引用数 `references`。
 
-在仓库根目录使用前面的 `results` 目录。以下命令启用可选的 PyTorch CPU 负载，需要环境已安装 PyTorch。去掉 `--torch` 可单独测试纯 Python 短函数和 1,001 条不同的栈。
+以下命令使用前面的 `results` 目录。`--per-stack` 指向按栈采样的参考代码，用于在独立进程中复测旧版本。`--baseline` 指向只记录栈的版本。两项均为实验脚本选项。需要测试 PyTorch CPU 负载时先安装 PyTorch。去掉 `--torch` 可运行纯 Python 负载。
 
 ```bash
 reference=$(mktemp -d)
 git archive 3b28c54 | tar -xf - -C "$reference"
 (cd "$reference" && python setup.py build_ext --inplace)
-python tests/performance/stack_io.py --baseline "$reference" --torch --rounds 15 > "$results/baseline.json"
-python tests/performance/stack_io.py --torch --rounds 15 > "$results/native.json"
+prior=$(mktemp -d)
+git archive f694dd2 | tar -xf - -C "$prior"
+(cd "$prior" && python setup.py build_ext --inplace)
+python tests/performance/stack_io.py --baseline "$reference" --torch --rounds 15 > "$results/stack-only.json"
+python tests/performance/stack_io.py --per-stack "$prior" --torch --rounds 15 > "$results/per-stack.json"
+python tests/performance/stack_io.py --torch --rounds 15 > "$results/per-function.json"
+python tests/performance/stack_io.py --filter c_portable --torch --rounds 11 > "$results/portable.json"
 python tests/performance/stack_io.py --filter python --torch --rounds 11 > "$results/python.json"
 ```
 
-`identity` 和 `relu` 的输入形状为 `[16, 4096]`，矩阵乘法 `project` 使用 `[64, 512]` 和 `[512, 512]`。均为单线程 CPU、float32。纯 Python 过滤器下，重复调用次数缩小至原来的十分之一。`new_sites` 在独立的 1,000 个源码行调用同一函数，加上外层函数共 1,001 条栈，所有过滤器的次数相同。
+- `identity` 和 `relu` 的输入形状为 `[16, 4096]`，矩阵乘法 `project` 使用 `[64, 512]` 和 `[512, 512]`。均为单线程 CPU、float32。纯 Python 过滤器下，重复调用次数缩小至十分之一。
+- `new_sites` 在 1,000 个源码行调用同一函数，`new_functions` 在 1,000 个源码行分别调用 1,000 个函数。含外层函数在内，两组各有 1,001 条栈，预期分别保留 2 份和 1,001 份元信息。生成函数和编译代码在计时前完成。
+
+[查看耗时和开销对照](../../docs/performance.md)

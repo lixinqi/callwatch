@@ -4,7 +4,7 @@
 
 ### 新增
 
-- 可选 `--io` 或 `Recorder(..., io=True)` 在每个唯一调用栈首次命中时记录输入输出元信息，默认关闭。详见[报告格式](docs/report-format.md)。
+- 可选 `--io` 或 `Recorder(..., io=True)` 按函数记录首次命中的输入输出元信息，默认关闭。多条调用栈用 `io_ref` 共享同一份样本，栈去重和计数规则不变。详见[报告格式](docs/report-format.md)。
 
 ### 兼容性变化
 

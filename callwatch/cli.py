@@ -37,7 +37,7 @@ what to show:
   -f, --format FORMAT  text (default), oneline, json
   -o, --output FILE    write callwatch output to FILE (default: stdout)
   -s, --source         print the source line under every frame
-      --io             capture input and output metadata on the first hit of each stack
+      --io             capture input and output metadata once per function
       --no-dedupe      print every hit instead of one line per unique stack
       --max-hits N     stop recording new stacks after N (0 = unlimited)
       --max-user-code-stack-length N

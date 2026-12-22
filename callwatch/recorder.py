@@ -68,6 +68,7 @@ class Hit:
     count: int = 1
     key: int = 0
     io: Optional[Dict[str, Any]] = None
+    io_ref: Optional[int] = None
 
     def as_dict(self) -> Dict[str, Any]:
         data = {
@@ -78,7 +79,14 @@ class Hit:
         }
         if self.io is not None:
             data["io"] = self.io
+        elif self.io_ref is not None:
+            data["io_ref"] = self.io_ref
         return data
+
+    def format_io(self) -> str:
+        if self.io_ref is not None:
+            return f"io_ref: #{self.io_ref}"
+        return "io: " + json.dumps(self.io, ensure_ascii=False)
 
     def signature(self):
         return tuple((frame.path, frame.line, frame.function) for frame in self.frames)
@@ -171,9 +179,9 @@ class Recorder:
         self._lock = threading.RLock()
         self._io = None
         if io:
-            from ._io import StackIO
+            from ._io import FunctionIO
 
-            self._io = StackIO(self._lock)
+            self._io = FunctionIO(self._lock)
         self._prev_profile = None
         self._prev_thread_profile = None
         self._disabled = False
@@ -192,8 +200,10 @@ class Recorder:
     def stop(self) -> None:
         if self.filter_name != "python":
             self._stop_native()
-            return
-        self._stop_python_filter()
+        else:
+            self._stop_python_filter()
+        if self._io is not None:
+            self._io.link_hits(self.hits)
 
     # -- python filter -----------------------------------------------------
 
@@ -340,13 +350,8 @@ class Recorder:
             )
             self.hits.append(hit)
             if self._io is not None:
-                # Match the final display merge in C, including different bytecode
-                # offsets on one source line. Python already dedupes before entry.
                 if raw[-1] is frame and frame.f_code.co_flags & 0x01:  # CO_OPTIMIZED
-                    signature = None if self.dedupe else key
-                    if self.filter_name != "python":
-                        signature = hit.signature()
-                    self._io.begin(frame, hit, signature)
+                    self._io.begin(frame, hit)
             elif self.filter_name == "python":
                 self._emit(hit)
 
@@ -536,8 +541,8 @@ class Recorder:
             lines.append(f'  File "{frame.file}", line {frame.line}, in {frame.function}')
             if frame.source:
                 lines.append(f"    {frame.source}")
-        if hit.io is not None:
-            lines.append("  io: " + json.dumps(hit.io, ensure_ascii=False))
+        if hit.io is not None or hit.io_ref is not None:
+            lines.append("  " + hit.format_io())
         lines.append("")
         return "\n".join(lines)
 
@@ -545,8 +550,8 @@ class Recorder:
         chain = " -> ".join(
             f"{frame.file}:{frame.line} {frame.function}" for frame in hit.frames
         )
-        if hit.io is not None:
-            chain += "  io: " + json.dumps(hit.io, ensure_ascii=False)
+        if hit.io is not None or hit.io_ref is not None:
+            chain += "  " + hit.format_io()
         return f"[{hit.index}] {hit.target}  {chain}"
 
     # -- reporting ---------------------------------------------------------

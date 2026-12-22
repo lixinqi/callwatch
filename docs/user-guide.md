@@ -30,7 +30,13 @@ python -m callwatch --io -f json -o io.json examples/process_orders.py
 
 打开 `io.json`，找到 `__main__:subtotal`。本次调用的 `io.inputs.prices` 是长度为 3 的列表，`io.output.type` 为 `int`。参数和返回值的具体数值不会写入报告。
 
-同一函数从两个不同的调用位置进入时，各自保留首次样本。同一条栈后续即使传入不同形状的 Tensor，也只增加命中次数。如果要分别观察预热与正式请求，请用两个独立的 [Recorder](python-api.md) 窗口。
+同一函数可以从不同位置进入。每条栈照常单独计数，所有路径共享该函数的首份样本。下面的命令可以查看多条路径如何调用 `util:helper`。
+
+```bash
+python -m callwatch --io --allowed-dirs="$PWD/demo" -f json -o shared.json demo/app.py
+```
+
+第一条命中包含 `io`。后续记录的 `io_ref` 指向它的 `index`。例如 `io_ref` 为 9 时，可以读取 `report["hits"][8]["io"]`。这个样本只反映首次调用，其他路径传入的 Tensor 形状可能不同。需要分别观察预热和正式请求时，请为两个阶段各创建一个 [Recorder](python-api.md)。
 
 ## 对照两次运行
 

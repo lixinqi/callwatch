@@ -43,11 +43,13 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["index", "target", "count", "frames"],
+      "not": {"required": ["io", "io_ref"]},
       "properties": {
         "index": {"type": "integer", "minimum": 1},
         "target": {"type": "string"},
         "count": {"type": "integer", "minimum": 1},
         "io": {"$ref": "#/$defs/io"},
+        "io_ref": {"type": "integer", "minimum": 1},
         "frames": {
           "type": "array",
           "minItems": 1,

@@ -1,4 +1,4 @@
-"""Bounded, value-free snapshots for the first invocation of a stack."""
+"""Bounded, value-free snapshots for the first recorded invocation of each function."""
 
 from __future__ import annotations
 
@@ -58,14 +58,15 @@ def inputs(frame):
     }
 
 
-class StackIO:
+class FunctionIO:
     """Pair the first input snapshot with its exact frame, including recursion."""
 
     def __init__(self, lock):
         self._lock = lock
         self.pending = {}
-        self.seen = set()
-        self._active = {}
+        # Code objects compare structurally. Use identity and keep each code
+        # alive until stop so a recycled address cannot inherit its sample.
+        self._by_code = {}
         self._monitoring = None
 
     def install(self, monitoring, tool_id):
@@ -78,23 +79,35 @@ class StackIO:
         # Unwind is global. Normal exits are enabled locally only while needed.
         return events.PY_UNWIND
 
-    def begin(self, frame, hit, signature):
-        if signature is not None:
-            if signature in self.seen:
-                return
-            self.seen.add(signature)
+    def begin(self, frame, hit):
+        """Called under the recorder lock after a stack passes all filters."""
+        code = frame.f_code
+        key = id(code)
+        known = self._by_code.get(key)
+        if known is not None:
+            hit.io = known[1]
+            return
+
         hit.io = {"inputs": inputs(frame), "outcome": "incomplete"}
+        self._by_code[key] = (code, hit.io)
         self.pending[frame] = hit.io
         if self._monitoring is not None:
-            code = frame.f_code
-            key = id(code)
-            if key not in self._active:
-                events = self._monitoring.events
-                self._monitoring.set_local_events(
-                    self._tool_id, code, events.PY_RETURN | events.PY_YIELD
-                )
-                self._active[key] = 0
-            self._active[key] += 1
+            events = self._monitoring.events
+            self._monitoring.set_local_events(
+                self._tool_id, code, events.PY_RETURN | events.PY_YIELD
+            )
+
+    @staticmethod
+    def link_hits(hits):
+        """Resolve references only after native stack merging has finalized indices."""
+        first = {}
+        for hit in hits:
+            if hit.io is None:
+                continue
+            index = first.setdefault(id(hit.io), hit.index)
+            if index != hit.index:
+                hit.io_ref = index
+                hit.io = None
 
     def _return(self, code, offset, value):
         self._finish(sys._getframe(1), "return", value)
@@ -123,12 +136,7 @@ class StackIO:
             if snapshot is None:
                 return
             if self._monitoring is not None:
-                code = frame.f_code
-                key = id(code)
-                self._active[key] -= 1
-                if not self._active[key]:
-                    self._monitoring.set_local_events(self._tool_id, code, 0)
-                    del self._active[key]
+                self._monitoring.set_local_events(self._tool_id, frame.f_code, 0)
             if outcome != "unwind":
                 snapshot["output"] = describe(value)
             snapshot["outcome"] = outcome
@@ -146,6 +154,5 @@ class StackIO:
                 ):
                     mon.register_callback(self._tool_id, event, None)
                 self._monitoring = None
-            self._active.clear()
             self.pending.clear()
-            self.seen.clear()
+            self._by_code.clear()
