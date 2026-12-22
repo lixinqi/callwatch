@@ -34,6 +34,28 @@
 | `target` | string | 被调用的函数，`模块:限定名`。模块名为空时只有限定名 |
 | `count` | integer，≥ 1 | 这个栈出现的次数。`--no-dedupe` 时每项都是 1 |
 | `frames` | array of object | 从最外层到最内层，至少一项。最后一项是 `target` 对应的函数 |
+| `io` | object，可选 | 当前采集窗口内，目标函数首次命中的输入输出元信息 |
+| `io_ref` | integer，≥ 1，可选 | 同一函数在本报告中首次出现的栈编号，直接指向带 `io` 的记录 |
+
+### `hits[].io` 与 `hits[].io_ref`
+
+启用 `--io` 后，每个 Python 函数只采集一次。函数按代码对象的身份区分。方法的不同实例以及共享代码对象的闭包使用同一份样本，同名但代码对象不同的函数各有一份样本。即使指定 `--no-dedupe`，同一函数的后续命中也只保存 `io_ref`。
+
+```python
+def first_sample(report, hit):
+    if "io_ref" in hit:
+        hit = report["hits"][hit["io_ref"] - 1]
+    return hit.get("io")
+```
+
+`io` 和 `io_ref` 互斥。引用只在当前报告内有效，解析前请保留原始数组顺序。
+
+- `inputs` 以参数名索引，包含默认参数、可变参数和关键字参数。进入函数时读取，函数内的修改不会改变输入摘要。
+- `outcome` 为 `return` 时，`output` 描述返回值，包括正常返回的 `NoneType`。`yield` 表示生成器或协程挂起，`output` 描述本次挂起时的值。恢复操作沿用原有采栈规则。
+- 首次调用异常退出时标为 `unwind`，停止采集时尚未结束的调用标为 `incomplete`。两者都没有 `output`，不会用后续调用补齐。profile 回调通过退出位置的字节码区分这几种情况。
+- 元信息包含类型名 `type`。内置字符串和字节串记录 `length`。列表、元组和字典额外记录长度和 `items`，只展开两层，每层最多 8 项。字典只取值的摘要，不保存键。
+- 对已加载的 PyTorch Tensor，尽量读取具体的 `shape`、`dtype`、`device`，例如 `{"type":"Tensor","shape":[2,4],"dtype":"torch.bfloat16","device":"cpu"}`。不读取元素，不主动导入 PyTorch。
+- 模块入口和类定义体省略这两个字段。关闭 `--io` 时所有记录保持原有格式。
 
 ### `frames[]`
 

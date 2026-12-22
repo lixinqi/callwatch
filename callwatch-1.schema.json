@@ -43,15 +43,44 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["index", "target", "count", "frames"],
+      "not": {"required": ["io", "io_ref"]},
       "properties": {
         "index": {"type": "integer", "minimum": 1},
         "target": {"type": "string"},
         "count": {"type": "integer", "minimum": 1},
+        "io": {"$ref": "#/$defs/io"},
+        "io_ref": {"type": "integer", "minimum": 1},
         "frames": {
           "type": "array",
           "minItems": 1,
           "items": {"$ref": "#/$defs/frame"}
         }
+      }
+    },
+    "io": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inputs", "outcome"],
+      "properties": {
+        "inputs": {"type": "object", "additionalProperties": {"$ref": "#/$defs/metadata"}},
+        "outcome": {"enum": ["return", "yield", "unwind", "incomplete"]},
+        "output": {"$ref": "#/$defs/metadata"}
+      },
+      "if": {"properties": {"outcome": {"enum": ["return", "yield"]}}},
+      "then": {"required": ["output"]},
+      "else": {"not": {"required": ["output"]}}
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string"},
+        "length": {"type": "integer", "minimum": 0},
+        "items": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/metadata"}},
+        "shape": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+        "dtype": {"type": "string"},
+        "device": {"type": "string"}
       }
     },
     "frame": {
