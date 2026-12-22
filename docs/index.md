@@ -6,6 +6,7 @@
 | --- | --- |
 | 如何安装、生成第一份报告并检查结果？ | [快速入门](quickstart.md) |
 | 谁调用了这个函数、在哪里调用、执行了多少次？ | [使用指南](user-guide.md) |
+| 如何比较两次运行记录到的调用栈？ | [比较两次运行](compare-runs.md) |
 | 如何限定目录、处理深栈、传递参数和检查退出码？ | [命令行参考](cli-reference.md) |
 | 如何只采集预热之后的代码？ | [Python API](python-api.md) |
 | 如何解析调用栈、迁移旧分析程序？ | [报告格式](report-format.md) · [迁移指南](migration.md) |

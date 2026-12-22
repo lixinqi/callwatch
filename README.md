@@ -26,7 +26,7 @@ python -m callwatch -f json -o stacks.json examples/process_orders.py
 ## 文档
 
 - [快速入门](docs/quickstart.md) · [使用指南](docs/user-guide.md) · [全部文档](docs/index.md)
-- [命令行](docs/cli-reference.md) · [Python API](docs/python-api.md) · [迁移指南](docs/migration.md)
+- [命令行](docs/cli-reference.md) · [Python API](docs/python-api.md) · [比较两次运行](docs/compare-runs.md) · [迁移指南](docs/migration.md)
 - [架构与采集原理](docs/architecture.md) · [报告格式](docs/report-format.md) · [性能实测](docs/performance.md)
 - [版本变更](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
 
