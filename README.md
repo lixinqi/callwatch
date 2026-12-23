@@ -25,7 +25,13 @@ python -m callwatch -f json -o stacks.json examples/process_orders.py
 
 ## 比较两次运行
 
-两次运行之间代码可能变动，因此按栈中每一帧的函数名比较，忽略文件路径、行号和命中次数。分别保存两次运行的 JSON 报告后，可以直接计算 0 到 1 之间的 Jaccard 距离：
+### 当前接口：StackInfo 与次数相对差
+
+**路径和行号不参与比较，但次数参与比较。** 转换函数返回 `StackInfo`：`stacks` 是函数名栈集合，`stack2repeated_count` 保存每个栈的累计命中次数。
+
+同栈同次数贡献 0，单侧独有栈贡献 1；同栈不同次数贡献为次数之差的绝对值除以两侧次数之和。最终距离取栈并集内各条贡献的平均值，范围为 0 到 1；两个空输入为 0。
+
+命令行与 Python 调用入口不变，见下方示例。当前公式、三类栈、输入约束和 Viba 附录见[比较两次运行](docs/compare-runs.md)。
 
 ```bash
 python -m callwatch -f json -o before.json examples/process_orders.py
@@ -46,7 +52,7 @@ after = convert_callwatch_results_to_set_of_func_names("after.json")
 print(get_stacks_diff_by_func_name(before, after))
 ```
 
-两份报告的函数名栈集合相同时距离为 0。输入要求、公式和边界见[比较两次运行](docs/compare-runs.md)。
+两份报告的函数名栈及其累计次数均相同时距离为 0；没有公共函数名栈时距离为 1。输入要求、公式和边界见[比较两次运行](docs/compare-runs.md)。
 
 ## 文档
 
