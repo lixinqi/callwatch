@@ -1,0 +1,46 @@
+Report =
+    Object                     { callwatch/1 报告；全部字段必需，不允许额外字段 }
+  * $format "callwatch/1"      { 报告格式固定值 }
+  * $filter Filter             { 实际采集后端，auto 已解析 }
+  * $scope Scope               { 实际采集范围 }
+  * $allowed_dirs list[str]    { 指定目录范围的绝对路径，其他范围为空 }
+  * $stats Stats               { 采集窗口的统计 }
+  * $hits list[Hit]            { 栈记录，无命中时为空 }
+
+Stats =
+    Object              { 采集统计；全部字段必需，不允许额外字段 }
+  * $calls int          { 大于等于 0，跟踪到的调用总数 }
+  * $hits int           { 大于等于 0，命中的调用总数 }
+  * $unique int         { 大于等于 0，hits 数组长度 }
+  * $suppressed int     { 大于等于 0，数量上限截掉的栈数 }
+
+Hit =
+    Object                  { 栈记录；全部字段必需，不允许额外字段 }
+  * $index int              { 大于等于 1，当前报告内的栈编号 }
+  * $target str             { 被调用函数的模块名与限定名 }
+  * $count int              { 大于等于 1，对应 PID/TID 下的命中次数 }
+  * $pid int                { 大于等于 1，命中时的进程 PID }
+  * $tid int                { 大于等于 1，命中线程的操作系统原生 TID }
+  * $frames list[Frame]     { 至少一项，最外层在前，命中函数在最后 }
+
+Frame =
+    Object                { 一个调用帧；全部字段必需，不允许额外字段 }
+  * $file str             { 显示用文件路径 }
+  * $path str             { 绝对路径，特殊文件名原样保留 }
+  * $line int             { 大于等于 0，帧当前执行到的行号 }
+  * $function str         { 显示用函数名 }
+  * $qualname str         { 函数限定名 }
+  * $module str           { 模块名，可为空字符串 }
+  * $source (str | nil)   { str 时最多 200 个字符，未采集或不可用时为 nil }
+
+Filter =
+    Oneof
+  | "python"
+  | "c_portable"
+  | "c_native"
+
+Scope =
+    Oneof
+  | "all"
+  | "user-code"
+  | "allowed-dirs"

@@ -42,11 +42,13 @@
     "hit": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["index", "target", "count", "frames"],
+      "required": ["index", "target", "count", "pid", "tid", "frames"],
       "properties": {
         "index": {"type": "integer", "minimum": 1},
         "target": {"type": "string"},
         "count": {"type": "integer", "minimum": 1},
+        "pid": {"type": "integer", "minimum": 1},
+        "tid": {"type": "integer", "minimum": 1},
         "frames": {
           "type": "array",
           "minItems": 1,

@@ -18,6 +18,13 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#  include <process.h>
+#  define CW_GETPID _getpid
+#else
+#  include <unistd.h>
+#  define CW_GETPID getpid
+#endif
 
 #if PY_VERSION_HEX >= 0x030C0000 && defined(__has_include)
 #  if __has_include("internal/pycore_frame.h")
@@ -163,6 +170,15 @@ hash_combine(uint64_t seed, uint64_t value)
     return seed ^ (value + 0x9E3779B9ULL + (seed << 6) + (seed >> 2));
 }
 
+static inline uint64_t
+thread_stack_key(uint64_t stack_key)
+{
+    /* Keep the stack hash unchanged in shadow prefixes; scope only table keys.
+     * Native IDs match threading.get_native_id() and distinguish live threads. */
+    uint64_t key = hash_combine(stack_key, (uint64_t)CW_GETPID());
+    return hash_combine(key, (uint64_t)PyThread_get_thread_native_id());
+}
+
 static int
 bump(uint64_t key)
 {
@@ -218,6 +234,7 @@ fire(PyFrameObject *frame, uint64_t key)
 static void
 record(uint64_t key, PyFrameObject *frame)
 {
+    key = thread_stack_key(key);
     int status = bump(key);
     if (status == CW_BUMP_NEW) {
         fire(frame, key);
@@ -232,6 +249,7 @@ record(uint64_t key, PyFrameObject *frame)
 static CW_ALWAYS_INLINE void
 record_lazy(uint64_t key)
 {
+    key = thread_stack_key(key);
     int status = bump(key);
     if (status == CW_BUMP_NEW || (status == CW_BUMP_EXISTING && !g_dedupe)) {
         fire(PyEval_GetFrame(), key);

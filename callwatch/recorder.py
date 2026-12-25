@@ -65,14 +65,18 @@ class Hit:
     index: int
     target: str
     frames: List[Frame]
+    pid: int
+    tid: int
     count: int = 1
-    key: int = 0
+    key: Any = 0
 
     def as_dict(self) -> Dict[str, Any]:
         return {
             "index": self.index,
             "target": self.target,
             "count": self.count,
+            "pid": self.pid,
+            "tid": self.tid,
             "frames": [frame.as_dict() for frame in self.frames],
         }
 
@@ -155,7 +159,7 @@ class Recorder:
         self.suppressed = 0
         self.limit_reached = False
 
-        self._key_counts: Dict[Tuple[Tuple[int, int], ...], int] = {}
+        self._key_counts: Dict[Any, int] = {}
         self._path_cache: Dict[str, Tuple[str, str]] = {}
         self._label_cache: Dict[str, Tuple[str, str]] = {}
         self._frame_cache: Dict[Tuple[str, int, str, str], Frame] = {}
@@ -282,7 +286,11 @@ class Recorder:
         merged = []
         by_signature = {}
         for hit in self.hits:
-            signature = tuple((frame.path, frame.line, frame.function) for frame in hit.frames)
+            signature = (
+                hit.pid,
+                hit.tid,
+                tuple((frame.path, frame.line, frame.function) for frame in hit.frames),
+            )
             known = by_signature.get(signature)
             if known is not None:
                 known.count += hit.count
@@ -292,7 +300,7 @@ class Recorder:
             by_signature[signature] = hit
         self.hits = merged
 
-    def _on_new_stack(self, frame, key: int, raw=None) -> None:
+    def _on_new_stack(self, frame, key: Any, raw=None) -> None:
         """Common callback: turn a newly seen stack into a Hit.
 
         The C filters pass ``(frame, key)``; the Python filter passes the raw
@@ -311,6 +319,8 @@ class Recorder:
                 index=len(self.hits) + 1,
                 target=label,
                 frames=frames,
+                pid=os.getpid(),
+                tid=threading.get_native_id(),
                 key=key,
             )
             self.hits.append(hit)
@@ -370,6 +380,8 @@ class Recorder:
                 for item in raw
             )
 
+        # Separate identical stacks from different processes or native threads.
+        key = (os.getpid(), threading.get_native_id(), key)
         with self._lock:
             self.total_hits += 1
             if self.dedupe:
@@ -495,7 +507,10 @@ class Recorder:
 
     def _format_text(self, hit: Hit) -> str:
         top = hit.frames[-1]
-        head = f"[{hit.index}] {hit.target}  ({top.file}:{top.line})"
+        head = (
+            f"[{hit.index}] {hit.target}  ({top.file}:{top.line})"
+            f"  pid={hit.pid} tid={hit.tid}"
+        )
         lines = [head]
         for frame in hit.frames:
             lines.append(f'  File "{frame.file}", line {frame.line}, in {frame.function}')
@@ -508,7 +523,7 @@ class Recorder:
         chain = " -> ".join(
             f"{frame.file}:{frame.line} {frame.function}" for frame in hit.frames
         )
-        return f"[{hit.index}] {hit.target}  {chain}"
+        return f"[{hit.index}] {hit.target}  {chain}  pid={hit.pid} tid={hit.tid}"
 
     # -- reporting ---------------------------------------------------------
 
@@ -547,7 +562,8 @@ class Recorder:
         )
         for hit in sorted(self.hits, key=lambda item: (-item.count, item.index)):
             print(
-                f"  #{hit.index:<3d} {hit.count:>4d}x  {hit.target}",
+                f"  #{hit.index:<3d} {hit.count:>4d}x  {hit.target}"
+                f"  pid={hit.pid} tid={hit.tid}",
                 file=self.stream,
             )
         self.stream.flush()

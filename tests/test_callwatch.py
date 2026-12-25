@@ -584,7 +584,10 @@ class JsonSchemaTest(unittest.TestCase):
             self.assertTrue(os.path.isabs(frame["path"]))
 
     def assert_hit(self, hit):
-        self.assertEqual(set(hit), {"index", "target", "count", "frames"})
+        self.assertEqual(set(hit), {"index", "target", "count", "pid", "tid", "frames"})
+        for key in ("pid", "tid"):
+            self.assertIs(type(hit[key]), int)
+            self.assertGreater(hit[key], 0)
         self.assertIs(type(hit["index"]), int)
         self.assertGreaterEqual(hit["index"], 1)
         self.assertIsInstance(hit["target"], str)
@@ -668,6 +671,14 @@ class JsonSchemaTest(unittest.TestCase):
         self.assert_schema(data)
         self.assertEqual(data["filter"], "c_portable")
         self.assertEqual(data["scope"], "all")
+
+    def test_schema_requires_process_and_thread_ids(self):
+        for field in ("pid", "tid"):
+            with self.subTest(field=field):
+                data = run_json(["--allowed-dirs=" + DEMO, "demo/app.py"])
+                del data["hits"][0][field]
+                with self.assertRaises(AssertionError):
+                    self.assert_matches_schema(data)
 
     def test_schema_file_rejects_invalid_output(self):
         data = run_json(["--allowed-dirs=" + DEMO, "demo/app.py"])

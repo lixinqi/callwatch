@@ -13,7 +13,7 @@
 | `stacks`               | `set[tuple[str, ...]]`       | 不同函数名栈的集合，最外层帧在前，命中函数在最后 |
 | `stack2repeated_count` | `dict[tuple[str, ...], int]` | 每个函数名栈的累计命中次数            |
 
-转换函数按 `hits[].frames[].function` 构造每个栈。同一函数名栈对应多条 `hit` 时，累加所有 `hit.count`，包括不同调用位置合并后的计数。两字段满足 `stacks == set(stack2repeated_count)`。
+转换函数按 `hits[].frames[].function` 构造每个栈。同一函数名栈对应多条 `hit` 时，累加所有 `hit.count`，包括不同调用位置或不同线程的记录。两字段满足 `stacks == set(stack2repeated_count)`。`pid` 与 `tid` 只用于查看一次运行中栈的来源，不参与两次运行的函数名栈匹配；比较函数继续跨线程汇总次数。
 
 已有栈的次数必须是正整数，布尔值不是合法次数。缺失或非法的计数、错误的报告格式和空帧链会被拒绝，计数不会默认为 1。
 

@@ -19,6 +19,7 @@ python -m callwatch -f json -o stacks.json examples/process_orders.py
 | --- | --- | --- |
 | 哪些函数被调用 | 用户代码 | `--allowed-dirs` 指定目录，`--all` 包含依赖库 |
 | 调用位置 | 文件、行号、函数名和帧链 | `--source` 附上源码 |
+| 进程和线程 | 每条栈记录 `pid` 与原生 `tid`；不同线程分别计数 | JSON 与文本均显示，无需开关 |
 | 重复调用 | 合并相同栈并计数 | `--no-dedupe` 逐次保留 |
 | 记录规模 | 最多 32 个用户代码帧，栈数不限 | `--max-user-code-stack-length` 和 `--max-hits` |
 | 报告格式 | 多行文本 | `-f oneline` 或 `-f json`，用 `-o` 单独写入文件 |
